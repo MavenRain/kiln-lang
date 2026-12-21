@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":0,"typed":0,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"NOT_YET","def":"","line":1,"col":1,"message":"the S0 stub accepts only an empty file","hint":"the parser arrives in S1; see docs/PLAN.md"}]}
