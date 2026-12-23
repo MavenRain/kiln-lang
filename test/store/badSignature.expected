@@ -1,0 +1,1 @@
+{"ok":false,"diagnostics":[{"code":"STORE_SIGNATURE","def":"","line":0,"col":0,"message":"invalid signature","hint":"give one Kiln type or a type hash"}]}

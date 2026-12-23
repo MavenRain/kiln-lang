@@ -1,0 +1,1 @@
+def x : Type := quot (cell {k : Unit := gen {0,}}) by M

@@ -1,0 +1,2 @@
+target app : Graph 0 1 := graph 1 nil
+def run : Run 0 1 := schedule app "+0-0+0-0+0-0+0-0+0-0+0-0+0-0+0-0+0-0"

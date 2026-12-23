@@ -1,0 +1,21 @@
+import "../s5/Model.kiln"
+def fetched : Act (Capped FsErr (Bytes 4)) := read a seed 4
+def hashed : Act (Capped FsErr Digest) := fileDigest a seed
+def names : Act (Capped FsErr (List 2 FileName)) := list a seed 2
+def saved : Act (Result FsErr Unit) := write a x (cons 65 (cons 0 nil))
+def removed : Act (Result FsErr Unit) := remove a x
+def invoked : Act (ProcResult 1024 512) := spawn a
+def R : Type := Act (Capped FsErr (Bytes 4))
+def D : Type := Act (Capped FsErr Digest)
+def W : Type := Act (Result FsErr Unit)
+law inputPaths : Path (Prod R D) (pair fetched hashed) (pair (read a (loc src "./seed.c") 4) (fileDigest a (loc src "seed.c"))) := refl
+law outputPaths : Path (Prod W W) (pair saved removed) (pair (write a (loc out "./a.o") (cons 65 (cons 0 nil))) (remove a (loc out "a.o"))) := refl
+law image : Path (Option R) (fold fetched) (some fetched) := refl
+def atCap : Act (Capped FsErr (Bytes 65535)) := read a seed 65535
+def atListCap : Act (Capped FsErr (List 255 FileName)) := list a seed 255
+def zero : Act (Capped FsErr (Bytes 0)) := read a seed 0
+def noNames : Act (Capped FsErr (List 0 FileName)) := list a seed 0
+def emptyWrite : W := write a x nil
+law errors : Path Type (digits (classes FsErr)) (Fin 6) := refl
+def generated : R := read b x 4
+law generatedRead : Path R generated (read b (loc out "./a.o") 4) := refl

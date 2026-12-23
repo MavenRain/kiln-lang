@@ -1,0 +1,1 @@
+def x : Type := Trace 2 (fun (k : Fin 2) => nilCell (RuleSet 3))

@@ -1,0 +1,4 @@
+def R : Type := RuleSet 8
+def Run : Type := Trace 8 (fun (k : Fin 8) => push add 0 (nilCell R))
+law symbolic : Path Type (classes Run) (classes (quot (describe Run))) := refl
+def x : Type := digits (classes Run)

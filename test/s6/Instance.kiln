@@ -1,0 +1,13 @@
+import "../s5/Model.kiln"
+import "Reuse.kiln"
+target both : G := graph 2 (cons a (cons a nil))
+def k : Key := actionKey h
+def index : Plan := fun (j : Slot) => k
+def answer : Success := pair (put (output x) h blank) blank
+def ready : Cache := put k answer blank
+def row : Results := fun (j : Slot) => select (member (actions both) j) {pair blank blank, answer}
+def previous : Complete both index ready row := fun (j : Slot) => line (i : I) => lookup both index ready j
+law firstAndSecond : Path (Prod Keys Keys) (pair (starts (lookup both index blank)) (starts (lookup both index ready))) (pair (push add 0 empty) empty) := refl
+law hit : Path Keys (issue 0 (get k ready)) empty := line (i : I) => at B9 i ready k 0 answer refl
+law repeated : Path Keys (starts (lookup both index ready)) empty := line (i : I) => at B11 i both index ready row previous
+test hasEntry := isSome (get k ready)

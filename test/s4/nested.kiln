@@ -1,0 +1,3 @@
+import "lib/Middle.kiln"
+import "lib/Source.kiln" (identity)
+test pass := Source.identity Middle.answer

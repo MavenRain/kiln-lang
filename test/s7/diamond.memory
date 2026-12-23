@@ -1,0 +1,1 @@
+{"schema":"kiln-memory-v1","target":"all","slots":4,"worker_cap":2,"workers":2,"fixed":2097152,"stack":8388608,"per_worker":393216,"bytes":11272192}

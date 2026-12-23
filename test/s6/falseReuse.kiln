@@ -1,0 +1,4 @@
+import "Instance.kiln"
+import "Reuse.kiln"
+law absent : Path Keys (starts (lookup both index blank)) empty := refl
+law later : Path Keys empty empty := refl

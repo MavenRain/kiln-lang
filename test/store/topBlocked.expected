@@ -1,0 +1,1 @@
+{"ok":false,"checked":1,"known":0,"reused":0,"obligations":[{"name":"Mid.need","kind":"test","ok":false},{"name":"Top.consumer","kind":"test","ok":null},{"name":"Top.independent","kind":"test","ok":true}],"diagnostics":[{"code":"TEST_FALSE","def":"need","line":1,"col":11,"message":"test did not give true","hint":"check the Bool expression and its inputs"}]}

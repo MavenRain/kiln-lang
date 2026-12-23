@@ -1,0 +1,3 @@
+import "../s5/Model.kiln"
+def W : Type := Act (Result FsErr Unit)
+def bad : W := remove a seed

@@ -1,0 +1,1 @@
+def Events : Type := quot (cell {add : Rule, end : Fin 1}) by (Monoid 2)

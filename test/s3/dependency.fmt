@@ -1,0 +1,9 @@
+def R : Type := RuleSet 2
+def no : R := nilCell R
+def deps : Fin 2 -> R := fun (a : Fin 2) => select a {no, push add 0 no}
+def T : Type := Trace 2 deps
+def e : T := nilCell T
+def run : Fin 2 -> T := fun (k : Fin 2) => push finish k (push start k e)
+law independentEnds : Path R (before (append (run 1) (run 0)) 1) no := refl
+law wrong : Path T (append (run 0) (run 1)) (append (run 1) (run 0)) := refl
+law skipped : Path T e e := refl

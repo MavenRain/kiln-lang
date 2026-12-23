@@ -1,0 +1,5 @@
+import Build.Tools
+def example : Build.Tools.A := push hit true (nilCell A)
+law slots : Path (Prod Bool Bool) (pair (Build.Tools.lhs true false) (Build.Tools.rhs true false)) (pair true false) := refl
+law names : Path Build.Tools.alias example (nilCell Build.Tools.A) := refl
+test localCheck := Build.Tools.local

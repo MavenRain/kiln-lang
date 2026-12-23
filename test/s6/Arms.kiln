@@ -1,0 +1,20 @@
+def O : Type := Bytes 1
+def E : Type := Bytes 2
+def Streams : Type := Prod O E
+def Reply : Type := ProcResult 1 2
+def Body : Type := Sum (Prod ExitCode Streams) (Sum (Prod SignalNo Streams) (Sum FsErr (Option Streams)))
+def View : Type := Prod ProcArm Body
+def view : Reply -> View := fun (p : Reply) => pair (procArm p) (procValue p)
+def Cases : Type := ExitCode -> SignalNo -> FsErr -> O -> E -> List 5 View
+def results : Cases := fun (c : ExitCode) => fun (s : SignalNo) => fun (e : FsErr) => fun (x : O) => fun (y : E) => cons (view (exited c x y)) (cons (view (signalled s x y)) (cons (view (spawnFault e)) (cons (view (timedOut x y)) (cons (view outputOver) nil))))
+law processArms : Path Cases results (fun (c : ExitCode) => fun (s : SignalNo) => fun (e : FsErr) => fun (x : O) => fun (y : E) => cons (pair Exited (inl (pair c (pair x y)))) (cons (pair Signalled (inr (inl (pair s (pair x y))))) (cons (pair SpawnFault (inr (inr (inl e)))) (cons (pair TimedOut (inr (inr (inr (some (pair x y)))))) (cons (pair OutputOver (inr (inr (inr none)))) nil))))) := refl
+def fs : FsErr -> FsErr := fun (e : FsErr) => select e {NotFound, NotPermitted, NotDirectory, NoSpace, Io, OutsideRoot}
+def ps : ProcArm -> ProcArm := fun (p : ProcArm) => select p {Exited, Signalled, SpawnFault, TimedOut, OutputOver}
+def FileCases : Type := List 6 FsErr
+def ProcessCases : Type := List 5 ProcArm
+law files : Path FileCases (cons (fs NotFound) (cons (fs NotPermitted) (cons (fs NotDirectory) (cons (fs NoSpace) (cons (fs Io) (cons (fs OutsideRoot) nil)))))) (cons NotFound (cons NotPermitted (cons NotDirectory (cons NoSpace (cons Io (cons OutsideRoot nil)))))) := refl
+law processes : Path ProcessCases (cons (ps Exited) (cons (ps Signalled) (cons (ps SpawnFault) (cons (ps TimedOut) (cons (ps OutputOver) nil))))) (cons Exited (cons Signalled (cons SpawnFault (cons TimedOut (cons OutputOver nil))))) := refl
+law size : Path Type (digits (classes (ProcResult 0 0))) (Fin 519) := refl
+def maxExit : Reply := exited (exitCode 255) (cons 255 nil) (cons 0 (cons 255 nil))
+def maxSignal : Reply := signalled (signalNo 255) nil nil
+law limits : Path (Prod ProcArm ProcArm) (pair (procArm maxExit) (procArm maxSignal)) (pair Exited Signalled) := refl

@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":3,"typed":2,"laws_discharged":0,"tests_passed":0,"circuit_rows":2048},"diagnostics":[{"code":"SCHEDULE","def":"run","line":3,"col":22,"message":"event 2 starts key 1 before its producers finish","hint":"finish each producer first"}]}

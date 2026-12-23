@@ -1,0 +1,5 @@
+def make : (i : I) -> Path I 0 i := fun (i : I) => let x : I := i in line (i : I) => meet x i
+def S : (i : I) -> Path I 0 i := fun (x : I) => (fun (i : I) => let A : Type := Path I 0 i in let p : A := make i in p) x
+law same : Path ((j : I) -> Path I 0 j) S make := refl
+law nested : Path (I -> I -> I) (fun (i : I) => fun (j : I) => at (S j) i) (fun (x : I) => fun (y : I) => meet x y) := refl
+law letHead : Path I ((let f : I -> I := fun (i : I) => i in f) 1) 1 := refl

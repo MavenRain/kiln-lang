@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":2,"typed":1,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"TYPE_MISMATCH","def":"p","line":2,"col":20,"message":"type mismatch","hint":"check the annotation and the argument types"}]}

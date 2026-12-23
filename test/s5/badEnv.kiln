@@ -1,0 +1,2 @@
+import "Model.kiln"
+def e : Settings := settings x (limits 2 3 4) (cons (binding "K" "1") (cons (binding "K" "2") nil))

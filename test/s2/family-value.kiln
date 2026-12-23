@@ -1,0 +1,1 @@
+law bad : PathP (fun (i : I) => i) 0 0 := refl

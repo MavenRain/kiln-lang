@@ -1,0 +1,3 @@
+import "lib/Source.kiln"
+import "lib/Alt.kiln"
+test clash := value

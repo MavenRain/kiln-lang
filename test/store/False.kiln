@@ -1,0 +1,5 @@
+import Base
+import Use
+import Pin
+test checkPin := Pin.hold
+law values : Path (Prod Bool Bool) (pair Base.flag Use.wrap) (pair false false) := refl

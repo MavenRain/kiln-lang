@@ -1,0 +1,1 @@
+def witness : (t : Bool) -> Path Bool t t := fun (b : Bool) => refl

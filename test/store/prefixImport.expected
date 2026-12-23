@@ -1,0 +1,1 @@
+{"ok":true,"checked":1,"known":0,"reused":0,"obligations":[{"name":"PrefixPin.pinned","kind":"test","ok":true},{"name":"ReadPrefix.same","kind":"law","ok":true}],"diagnostics":[]}

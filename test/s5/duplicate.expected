@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":3,"typed":2,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"DUP_OUTPUT","def":"all","line":3,"col":27,"message":"rules a and clash write obj/a.o","hint":"give the location one producer"}]}

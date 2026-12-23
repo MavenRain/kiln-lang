@@ -1,0 +1,1 @@
+{"ok":false,"checked":0,"known":128,"reused":0,"obligations":[],"diagnostics":[{"code":"IMPORT_LIMIT","def":"n129","line":129,"col":1,"message":"resolution limit reached","hint":"reduce the import graph or split the input"}]}

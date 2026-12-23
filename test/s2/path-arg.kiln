@@ -1,0 +1,2 @@
+def p : Path I 0 1 := line (i : I) => i
+def bad : I := at p I

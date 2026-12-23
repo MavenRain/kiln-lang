@@ -1,0 +1,3 @@
+import Bake
+rule other : Rule := action (command cc (settings x (limits 1 2 3) nil) nil) (cons (output x) nil)
+target bad : Graph 2 1 := graph 1 (cons a (cons other nil))

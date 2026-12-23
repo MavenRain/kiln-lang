@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":131,"typed":130,"laws_discharged":1,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"CHECK_FUEL","def":"repeat127","line":131,"col":1,"message":"kernel limit reached","hint":"simplify the item or split the work"}]}

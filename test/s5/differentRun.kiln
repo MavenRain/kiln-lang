@@ -1,0 +1,8 @@
+import "Model.kiln"
+target ta : Graph 1 1 := graph 1 (cons a nil)
+rule other : Rule := action (command cc opts nil) (cons (output x) nil)
+target tb : Graph 1 1 := graph 1 (cons other nil)
+def s : Run 1 1 := schedule ta "+0-0"
+def t : Run 1 1 := schedule tb "+0-0"
+law wrong : Path (Outlet 1 1) (site (delivery s x)) (site (delivery t x)) :=
+refl

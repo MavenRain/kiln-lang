@@ -1,0 +1,1 @@
+def bad : I := at 1 0

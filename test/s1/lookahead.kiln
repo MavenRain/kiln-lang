@@ -1,0 +1,5 @@
+def first:(-- binder
+x-- type
+:A)->B x:=(-- group
+f)
+test second:=first a -- tail

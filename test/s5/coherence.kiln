@@ -1,0 +1,11 @@
+import "Model.kiln"
+import "Laws.kiln"
+import "points.kiln"
+def Table : Type := Map Output Digest
+def Tables : Type := Prod Table (Prod Table Table)
+def store : R -> Sources -> A1 -> Table := fun (r : R) => fun (srcs : Sources) => fun (f : A1) => finishStore r srcs f
+-- Spell out the reads without using the executor.
+def expected : Sources -> A1 -> Table := fun (srcs : Sources) => fun (f : A1) => let ax : Digest := f firstCmd (cons (srcs (sourceFile seed)) nil) (output x) in let byVal : Digest := f (commandOf (outlet all y)) (cons ax (cons (srcs (sourceFile text)) nil)) (output y) in let cz : Digest := f (commandOf (outlet all z)) (cons ax nil) (output z) in let db : Digest := f (commandOf wb) (cons byVal (cons cz nil)) (output bin) in put (output x) ax (put (output y) byVal (put (output z) cz (put (output bin) db blank)))
+law allOrders : Path (Sources -> A1 -> Tables) (fun (srcs : Sources) => fun (f : A1) => pair (store serial srcs f) (pair (store reverse srcs f) (store parallel srcs f))) (fun (srcs : Sources) => fun (f : A1) => let m : Table := expected srcs f in pair m (pair m m)) := refl
+def focused : End -> Sources -> A1 -> Table := fun (s : End) => fun (srcs : Sources) => fun (f : A1) => let w : Written := site s in put (dest w) (value w srcs f) (otherWrites s srcs f)
+law everyPoint : Path (Sources -> A1 -> Prod (Prod Table Table) (Prod Table Table)) (fun (srcs : Sources) => fun (f : A1) => pair (pair (focused (delivery parallel x) srcs f) (focused (delivery parallel y) srcs f)) (pair (focused (delivery parallel z) srcs f) (focused final srcs f))) (fun (srcs : Sources) => fun (f : A1) => let m : Table := store parallel srcs f in pair (pair m m) (pair m m)) := refl

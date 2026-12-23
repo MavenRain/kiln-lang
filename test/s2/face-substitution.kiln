@@ -1,0 +1,8 @@
+def up : I -> I := fun (t : I) => t
+def cap : I -> I := fun (i : I) => hcomp I i {i = 0 => up}
+def restrict : (i : I) -> Path I 0 i -> I := fun (i : I) => fun (p : Path I 0 i) => hcomp I 1 {i = 1 => fun (t : I) => at p 1}
+law off : Path I (cap 1) (hcomp I 1 {1 = 0 => up}) := refl
+law on : Path I (cap 0) (hcomp I 0 {0 = 0 => up}) := refl
+law dependent : Path ((i : I) -> Path I 0 i -> I) restrict (fun (i : I) => fun (p : Path I 0 i) => 1) := refl
+law opposite : Path (I -> I) (fun (i : I) => hcomp I 0 {i = 0 => up, i = 1 => up}) (fun (i : I) => 1) := refl
+law shared : Path (I -> I) (fun (i : I) => hcomp I 0 {i = 1 => up, i = 1 => fun (v : I) => meet v i}) up := refl

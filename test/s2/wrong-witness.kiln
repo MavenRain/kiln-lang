@@ -1,0 +1,2 @@
+def w : Path I 1 1 := refl
+law bad : Path I 0 0 := w

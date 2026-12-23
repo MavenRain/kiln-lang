@@ -1,0 +1,5 @@
+import "../s5/Model.kiln"
+rule other : Rule := action firstCmd (cons (output x) nil)
+prove once : Graph 2 1 := graph 1 (cons a (cons other nil))
+prove again : Graph 2 1 := once
+law sameVisit : Path (Prod (Graph 2 1) (RuleSet 2)) (pair once (actions again)) (pair again (push add 0 (nilCell (RuleSet 2)))) := refl

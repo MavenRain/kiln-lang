@@ -1,0 +1,10 @@
+def Key : Type := Fin 4
+def R : Type := RuleSet 4
+def empty : R := nilCell R
+def add : Key -> R -> R := fun (k : Key) => fun (r : R) => push add k r
+law idem : Path (Key -> R -> R) (fun (a : Key) => fun (r : R) => add a (add a r)) add := refl
+law commute : Path (Key -> Key -> R -> R) (fun (a : Key) => fun (b : Key) => fun (r : R) => add a (add b r)) (fun (a : Key) => fun (b : Key) => fun (r : R) => add b (add a r)) := refl
+def s : R := append (add 2 empty) (add 1 empty)
+law contains : Path (Prod Bool Bool) (pair (member s 2) (member s 0)) (pair true false) := refl
+law union : Path (R -> R -> R) (fun (s : R) => fun (t : R) => append s t) (fun (s : R) => fun (t : R) => append t s) := refl
+law count : Path Type (digits (classes R)) (Fin 16) := refl

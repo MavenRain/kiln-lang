@@ -1,0 +1,12 @@
+def M : Monoid := monoid 3 0 2 {0, 1, 2, 1, 1, 1, 2, 2, 2}
+def View : Type := quot (cocell {read : Fin 1 -> Fin 2 := see {0 -> 1, 0 -> 2, 1 -> 2}}) by M
+def v : View := unfold View 0
+law later : Path (Fin 2) (observe v {read 0, read 0}) 0 := refl
+def w : View := unfold View 1
+law other : Path (Prod (Fin 2) (Fin 2)) (pair (observe w {read 0}) (observe w {read 0, read 0})) (pair 0 1) := refl
+law count : Path Type (digits (classes View)) (Fin 3) := refl
+def Shallow : Type := quot (cocell {read : Fin 1 -> Fin 2 := see {0 -> 1, 0 -> 2, 1 -> 2}}) by (monoid 3 0 1 {0, 1, 2, 1, 1, 1, 2, 2, 2})
+law same : Path Shallow (unfold Shallow 0) (unfold Shallow 1) := refl
+law shallowCount : Path Type (digits (classes Shallow)) (Fin 2) := refl
+def Silent : Type := quot (cocell {}) by M
+law silent : Path Silent (unfold Silent 0) (unfold Silent 2) := refl

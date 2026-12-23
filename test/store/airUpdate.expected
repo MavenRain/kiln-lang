@@ -1,0 +1,1 @@
+{"ok":true,"checked":0,"known":0,"reused":0,"obligations":[{"name":"Empty.emptyPlan","kind":"prove","ok":true},{"name":"Empty.noVisits","kind":"law","ok":true}],"diagnostics":[]}

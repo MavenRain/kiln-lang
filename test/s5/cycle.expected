@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":6,"typed":4,"laws_discharged":1,"tests_passed":1,"circuit_rows":0},"diagnostics":[{"code":"CYCLE","def":"all","line":5,"col":27,"message":"cycle at rule back","hint":"break back -> b -> back via obj/a.o, obj/b.o"}]}

@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":2,"typed":1,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"FIELD_MAP","def":"x","line":2,"col":31,"message":"invalid observation table","hint":"give one answer and successor per state and argument"}]}

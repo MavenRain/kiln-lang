@@ -1,0 +1,5 @@
+def flag : Bool := true
+test before := flag
+contract kept : Path Bool flag true := refl
+contract broken : Path Bool flag false := refl
+law after : Path Bool flag true := refl

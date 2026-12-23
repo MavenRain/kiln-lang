@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":1,"typed":0,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"LIST_FULL","def":"x","line":1,"col":24,"message":"list capacity exhausted","hint":"increase the capacity or use nil"}]}

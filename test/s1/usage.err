@@ -1,0 +1,1 @@
+usage: langc --version | langc fmt [--check] FILE | langc [--db DB] check --json FILE | plan FILE TARGET | add FILE | update FILE | rename NAME NEW | export DIR | query FORM KEY

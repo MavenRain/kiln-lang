@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":2,"typed":0,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"STORE_INVALID","def":"","line":0,"col":0,"message":"invalid Kiln database","hint":"use an intact S4 database"}]}

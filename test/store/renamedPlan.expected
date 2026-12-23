@@ -1,0 +1,1 @@
+{"schema":"kiln-plan-v1","target":"demo","capacity":{"rules":1,"workers":1},"workers":1,"slots":[["Bake.renamed",0]],"actions":[{"key":0,"rank":0,"tool":"/tools/cc","inputs":[],"outputs":["obj/a.o"],"needs":[]}],"batches":[[0]]}

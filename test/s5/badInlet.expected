@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":3,"typed":2,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"BUILD_POINT","def":"p","line":3,"col":22,"message":"location is not an input","hint":"select a declared read"}]}

@@ -1,0 +1,29 @@
+import "../s5/Model.kiln"
+def arguments : Arg -> List 16 Arg := fun (mode : Arg) => cons (readArg seed) (cons (writeArg x) (cons mode nil))
+def outs : List 8 Output := cons (output x) nil
+def io : Settings := settings (loc out "work") (limits 1 7 4) nil
+def less : Settings := settings (loc out "work") (limits 1 6 4) nil
+rule fails : Rule := action (command cc io (arguments (literal "fail"))) outs
+rule killed : Rule := action (command cc io (arguments (literal "signal"))) outs
+rule slow : Rule := action (command cc io (arguments (literal "pause"))) outs
+rule excess : Rule := action (command cc less (arguments (literal "pause"))) outs
+rule leak : Rule := action (command cc io (arguments (literal "leak"))) outs
+rule omit : Rule := action (command cc io (arguments (literal "omit"))) outs
+rule vary : Rule := action (command cc io (arguments (literal "vary"))) outs
+def P : Type := Act (ProcResult 7 4)
+def Q : Type := Act (ProcResult 6 4)
+def exitProbe : P := spawn fails
+def signalProbe : P := spawn killed
+def timeoutProbe : P := spawn slow
+def overProbe : Q := spawn excess
+target extra : Graph 1 1 := graph 1 (cons leak nil)
+target absent : Graph 1 1 := graph 1 (cons omit nil)
+target unstable : Graph 1 1 := graph 1 (cons vary nil)
+target pauseBuild : Graph 1 1 := graph 1 (cons slow nil)
+def extraCmd : Cmd := command cc io (arguments (literal "leak"))
+def absentCmd : Cmd := command cc io (arguments (literal "omit"))
+law commands : Path (Prod Cmd Cmd) (pair (commandOf (outlet extra x)) (commandOf (outlet absent x))) (pair extraCmd absentCmd) := refl
+def retryCmd : Cmd := command cc opts (cons (readArg seed) (cons (writeArg z) (cons (literal "wait") nil)))
+rule retryAction : Rule := action retryCmd (cons (output z) nil)
+target resumeBuild : Graph 1 1 := graph 1 (cons retryAction nil)
+law restart : Path Cmd (commandOf (outlet resumeBuild z)) retryCmd := refl

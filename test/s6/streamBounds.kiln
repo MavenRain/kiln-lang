@@ -1,0 +1,4 @@
+def top : Type := Act (ProcResult 65535 65535)
+def bottom : Type := Act (ProcResult 0 0)
+law topImage : Path (top -> Option top) (fun (r : top) => fold r) (fun (r : top) => some r) := refl
+law bottomImage : Path (bottom -> Option bottom) (fun (r : bottom) => fold r) (fun (r : bottom) => some r) := refl

@@ -1,0 +1,2 @@
+import "Model.kiln"
+tool cp : Tool := program "relative" h true

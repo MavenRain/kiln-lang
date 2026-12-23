@@ -1,0 +1,3 @@
+import Local
+test enabled := select flag {true, true}
+test depends := start

@@ -1,0 +1,1 @@
+def rank : Type := (A : Type) -> A

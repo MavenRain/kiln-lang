@@ -1,0 +1,1 @@
+law notOuter : (i : I) -> Path I i i := fun (i : I) => refl

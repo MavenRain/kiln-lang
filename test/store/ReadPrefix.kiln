@@ -1,0 +1,4 @@
+import "PrefixPin.kiln" (pinned)
+import PrefixPin
+import #bc5dbe612937088a0255b3756f3c7af48b05cba62ead12a8125400347155af79 as kept
+law same : Path Bool kept copy := refl

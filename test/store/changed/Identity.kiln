@@ -1,0 +1,2 @@
+def id : Bool -> Bool := fun (input : Bool) => input
+def second : Bool -> Bool := fun (output : Bool) => output

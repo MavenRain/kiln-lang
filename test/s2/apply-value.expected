@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":1,"typed":0,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"NOT_FUNCTION","def":"call","line":1,"col":17,"message":"expected a function","hint":"apply a term with a Pi type"}]}

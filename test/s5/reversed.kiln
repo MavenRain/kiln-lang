@@ -1,0 +1,4 @@
+import "Model.kiln"
+target app : Graph 4 2 := graph 2 (cons d (cons c (cons b (cons a nil))))
+def full : Run 4 2 := schedule app "+3-3+1+2-1-2+0-0"
+law expect : Path (RuleSet 4) (dependencies app 0) (push add 1 (push add 2 (nilCell (RuleSet 4)))) := refl

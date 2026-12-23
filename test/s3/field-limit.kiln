@@ -1,0 +1,2 @@
+def M : Monoid := monoid 2 0 1 {0, 1, 1, 0}
+def x : Type := quot (cell {a : Unit := gen {0}, b : Unit := gen {0}, c : Unit := gen {0}, d : Unit := gen {0}, e : Unit := gen {0}, f : Unit := gen {0}, g : Unit := gen {0}, h : Unit := gen {0}, i : Unit := gen {0}, j : Unit := gen {0}, k : Unit := gen {0}, l : Unit := gen {0}, m : Unit := gen {0}, n : Unit := gen {0}, o : Unit := gen {0}, p : Unit := gen {0}, q : Unit := gen {0}}) by M

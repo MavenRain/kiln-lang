@@ -1,0 +1,5 @@
+import "../s5/Roots.kiln"
+def top : Root := outputRoot "area"
+def local : Loc top := choose top
+def ok : Output := output local
+law destination : Path Output ok (output (loc (outputRoot "area") "sub/item")) := refl

@@ -1,0 +1,3 @@
+import "lib/Source.kiln" (identity)
+import "lib/Prefix.kiln" (f)
+law unchanged : Path (Bool -> Bool) identity f := refl

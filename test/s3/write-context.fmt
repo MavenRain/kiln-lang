@@ -1,0 +1,4 @@
+def W : Monoid := monoidOf (describe Bool)
+def A : Type := carrier W
+law lastWrite : Path (A -> Bool -> A -> Prod A A) (fun (x : A) => fun (w : Bool) => fun (y : A) => pair (times W x (times W (fold w) y)) (times W (times W x (fold w)) y)) (fun (x : A) => fun (w : Bool) => fun (y : A) => pair (times W (fold w) y) (times W (fold w) y)) := refl
+law unknown : Path (A -> A -> A) (fun (x : A) => fun (y : A) => times W (fold true) (times W x y)) (fun (x : A) => fun (y : A) => times W x y) := refl

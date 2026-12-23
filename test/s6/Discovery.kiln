@@ -1,0 +1,8 @@
+import "../s5/Model.kiln"
+def header : Loc src := loc src "header.h"
+def compile : Cmd := command cc opts (cons (readArg seed) (cons (discoverArg header) (cons (writeArg x) nil)))
+rule dep : Rule := action compile (cons (output x) nil)
+target single : Graph 1 1 := graph 1 (cons dep nil)
+def inspect : Act (Capped FsErr Digest) := fileDigest dep header
+law reads : Path Cmd (commandOf (outlet single x)) compile := refl
+law key : Path (RuleSet 1) (actions single) (push add 0 (nilCell (RuleSet 1))) := refl

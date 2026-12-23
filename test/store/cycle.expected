@@ -1,0 +1,1 @@
+{"ok":false,"checked":0,"known":0,"reused":0,"obligations":[],"diagnostics":[{"code":"IMPORT_CYCLE","def":"","line":2,"col":1,"message":"cyclic dependency","hint":"remove a dependency in the cycle"}]}

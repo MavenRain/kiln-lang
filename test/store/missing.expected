@@ -1,0 +1,1 @@
+{"ok":false,"diagnostics":[{"code":"STORE_MISSING","def":"","line":0,"col":0,"message":"unknown store entry","hint":"check the database, name or hash"}]}

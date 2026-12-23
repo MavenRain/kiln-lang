@@ -1,0 +1,1 @@
+def fixed : Type := Fin 8

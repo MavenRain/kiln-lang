@@ -1,0 +1,1 @@
+def bad : FsErr := select Io {Io, Io, Io, Io, Io}

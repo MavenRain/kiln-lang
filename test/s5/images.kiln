@@ -1,0 +1,7 @@
+import "Model.kiln"
+target one : Graph 1 1 := graph 1 (cons a nil)
+law normalized : Path (Prod Root (Loc src)) (pair src (loc src "./seed.c")) (pair (sourceRoot "src") seed) := refl
+law digestSize : Path Type (digits (classes Digest)) (digits (classes Word256)) := refl
+law writes : Path (Prod (Option Tool) (Prod (Option Cmd) (Option Rule))) (pair (fold cc) (pair (fold firstCmd) (fold a))) (pair (some cc) (pair (some firstCmd) (some a))) := refl
+law graphView : Path (quot (describe (Graph 1 1))) one (graph 1 (cons a nil)) := refl
+law typed : Path (Root -> Cmd -> Rule -> Graph 1 1 -> Prod (Option Root) (Option (Graph 1 1))) (fun (r : Root) => fun (u : Cmd) => fun (v : Rule) => fun (g : Graph 1 1) => pair (fold r) (fold g)) (fun (r : Root) => fun (u : Cmd) => fun (v : Rule) => fun (g : Graph 1 1) => pair (some r) (some g)) := refl

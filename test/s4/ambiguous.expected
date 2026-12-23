@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":3,"typed":2,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"IMPORT_AMBIGUOUS","def":"clash","line":3,"col":15,"message":"ambiguous import","hint":"qualify the name or change the import list"}]}

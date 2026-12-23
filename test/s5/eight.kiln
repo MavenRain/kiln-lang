@@ -1,0 +1,25 @@
+import "Model.kiln"
+def f0 : Loc out := loc out "part0"
+def f1 : Loc out := loc out "part1"
+def f2 : Loc out := loc out "part2"
+def f3 : Loc out := loc out "part3"
+def f4 : Loc out := loc out "part4"
+def f5 : Loc out := loc out "part5"
+def f6 : Loc out := loc out "part6"
+def f7 : Loc out := loc out "part7"
+rule job0 : Rule := action (command cc opts (cons (writeArg f0) nil)) (cons (output f0) nil)
+rule job1 : Rule := action (command cc opts (cons (writeArg f1) nil)) (cons (output f1) nil)
+rule job2 : Rule := action (command cc opts (cons (writeArg f2) nil)) (cons (output f2) nil)
+rule job3 : Rule := action (command cc opts (cons (writeArg f3) nil)) (cons (output f3) nil)
+rule job4 : Rule := action (command cc opts (cons (writeArg f4) nil)) (cons (output f4) nil)
+rule job5 : Rule := action (command cc opts (cons (writeArg f5) nil)) (cons (output f5) nil)
+rule job6 : Rule := action (command cc opts (cons (writeArg f6) nil)) (cons (output f6) nil)
+rule job7 : Rule := action (command cc opts (cons (writeArg f7) nil)) (cons (output f7) nil)
+target every : Graph 8 8 := graph 8 (cons job0 (cons job1 (cons job2 (cons job3 (cons job4 (cons job5 (cons job6 (cons job7 nil))))))))
+def parallel : Run 8 8 := schedule every "+0+1+2+3+4+5+6+7-7-6-5-4-3-2-1-0"
+def full : RuleSet 8 := push add 7 (push add 6 (push add 5 (push add 4 (push add 3 (push add 2 (push add 1 (push add 0 (nilCell (RuleSet 8)))))))))
+def empty : RuleSet 8 := nilCell (RuleSet 8)
+def Partition : Type := Prod (RuleSet 8) (RuleSet 8)
+law peaks : Path (Prod Partition Partition) (pair (laneCut parallel 8) (laneCut parallel 16)) (pair (pair full empty) (pair empty full)) := refl
+law last : Path (Prod (Fin 8) (Fin 8)) (first (workerCut (occupant (launch parallel 7) 8))) (pair 7 7) := refl
+test member7 := member (actions every) 7

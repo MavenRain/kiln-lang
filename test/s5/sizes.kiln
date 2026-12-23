@@ -1,0 +1,7 @@
+import "Model.kiln"
+law roots : Path Type (digits (classes Root)) (Fin 206241987213643501591682434076) := refl
+law count : Path Type (digits (classes (Loc src))) (Fin 4153859229257962696935381392902162986779157091777536540463453664823797773831377681830287678872199375302741478205880) := refl
+law size : Path Type (classes (Loc src)) (classes (Loc out)) := refl
+law limitsSize : Path Type (digits (classes Limits)) (Fin 281470681743360) := refl
+law capacities : Path Type (classes (Graph 0 8)) (Fin 8) := refl
+law vacuous : Path Type (classes (Occupant 0 1)) (Fin 0) := refl

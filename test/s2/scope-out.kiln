@@ -1,0 +1,2 @@
+def first : I := let x : I := 1 in x
+def outside : I := x

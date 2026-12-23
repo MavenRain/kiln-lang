@@ -1,0 +1,4 @@
+import "lib/Source.kiln" (value)
+import #5c961bd560aacc8f494be12a924c1b15325b277ecb255053d6e9aa0860571cc7 as pinned
+test ok := pinned
+law same : Path (Prod Bool Bool) (pair #bc5dbe612937088a0255b3756f3c7af48b05cba62ead12a8125400347155af79 value) (pair pinned true) := refl

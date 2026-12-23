@@ -1,0 +1,9 @@
+import "points.kiln"
+import "Laws.kiln"
+import "capacity.kiln"
+def bj : Busy := occupant (launch parallel 1) 4
+def cj : Busy := occupant (launch parallel 2) 4
+def bjLater : Busy := occupant (launch parallel 1) 5
+def seatMap : Places := put 1 2 (put 0 1 blank)
+law bothBusy : Path (Prod Place Place) (pair (place bj) (place cj)) (pair (pair 0 seatMap) (pair 1 seatMap)) := refl
+law freed : Path Place (place bjLater) (pair 0 (put 0 1 blank)) := refl

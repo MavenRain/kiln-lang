@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":1,"typed":0,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"CAP_EXCEEDED","def":"all","line":1,"col":27,"message":"target all requests more than 65535 workers with bound 8","hint":"use at least one worker within the bound"}]}

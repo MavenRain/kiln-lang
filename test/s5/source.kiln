@@ -1,0 +1,2 @@
+import "Model.kiln"
+rule bad : Rule := action (command cc opts (cons (writeArg seed) nil)) (cons (output seed) nil)

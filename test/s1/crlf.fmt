@@ -1,0 +1,3 @@
+-- start
+test x := "a -- b"
+-- stop

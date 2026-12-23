@@ -1,0 +1,4 @@
+def U:Type 002:= Type 0001
+def V:Type 1:= Type 0
+test arg:=((Type 0)) (1)
+test nested:=g (Type) 1 (Type 002)

@@ -1,0 +1,4 @@
+def M : Monoid := monoid 2 0 1 {0, 1, 1, 0}
+def Q : Type := quot (cell {a : Bool := gen {0, 1}}) by M
+def x : Q := push a true (nilCell Q)
+law bad : Path Q x (nilCell Q) := refl

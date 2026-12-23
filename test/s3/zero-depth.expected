@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":1,"typed":0,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"OBS_DEPTH","def":"x","line":1,"col":30,"message":"depth is outside 1 to 16","hint":"give a finite positive depth up to 16"}]}

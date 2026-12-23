@@ -1,0 +1,7 @@
+def D : Type := Map (Fin 3) Bool
+def initial : D := blank
+def filled : D := put 1 true (put 0 false initial)
+def newer : D := put 0 true filled
+law values : Path (Prod (Option Bool) (Prod (Option Bool) (Option Bool))) (pair (get 0 filled) (pair (get 1 filled) (get 2 filled))) (pair (some false) (pair (some true) none)) := refl
+law update : Path D newer (put 1 true (put 0 true blank)) := refl
+law same : Path (D -> Fin 3 -> Bool -> Option Bool) (fun (m : D) => fun (k : Fin 3) => fun (v : Bool) => get k (put k v m)) (fun (m : D) => fun (k : Fin 3) => fun (v : Bool) => some v) := refl

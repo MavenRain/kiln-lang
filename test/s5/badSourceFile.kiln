@@ -1,0 +1,2 @@
+import "Model.kiln"
+def f : SourceFile := sourceFile x

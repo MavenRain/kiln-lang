@@ -1,0 +1,5 @@
+law z : Path Type (digits (classes (Prod (Fin 0) (List 65535 Word256)))) (Fin 0) := refl
+law one : Path Type (digits (classes (Map Word256 (Fin 0)))) (Fin 1) := refl
+law set : Path Type (digits (classes (RuleSet 0))) (Fin 1) := refl
+law mixed : Path Type (digits (classes (Map (Sum Bool Unit) (Prod Bool Bool)))) (Fin 125) := refl
+law bigIndex : Path (Fin 100000000000000000001) 100000000000000000000 100000000000000000000 := refl

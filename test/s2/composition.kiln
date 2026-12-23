@@ -1,0 +1,10 @@
+def up : I -> I := fun (t : I) => t
+def corner : I -> I -> I := fun (i : I) => fun (j : I) => hcomp I 0 {i = 1 => up, j = 1 => up}
+def bottom : I -> I := fun (i : I) => hcomp I i {i = 0 => up}
+law two : Path (I -> I -> I) corner (fun (i : I) => fun (j : I) => join i j) := refl
+law lower : Path (I -> I) bottom (fun (i : I) => 1) := refl
+law edge : Path I (corner 0 0) 0 := refl
+law full : Path I (hcomp I 0 {0 = 0 => up, 0 = 1 => fun (i : I) => 1}) 1 := refl
+law empty : Path Type (hcomp Type I {}) I := refl
+law still : Path (I -> Type) (fun (i : I) => hcomp Type I {i = 1 => fun (t : I) => I}) (fun (i : I) => I) := refl
+law both : Path (I -> I) (fun (i : I) => hcomp I 0 {i = 0 => fun (t : I) => 0, i = 1 => up}) up := refl

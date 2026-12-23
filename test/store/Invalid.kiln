@@ -1,0 +1,3 @@
+def value : Bool := let x : Bool := true in x
+test pass := value
+contract broken : Bool := false

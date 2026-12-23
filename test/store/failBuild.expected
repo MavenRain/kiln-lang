@@ -1,0 +1,1 @@
+{"ok":false,"checked":1,"known":0,"reused":0,"obligations":[],"diagnostics":[{"code":"DUP_OUTPUT","def":"bad","line":3,"col":27,"message":"rules a and other write obj/a.o","hint":"give the location one producer"}]}

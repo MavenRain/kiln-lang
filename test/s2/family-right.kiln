@@ -1,0 +1,3 @@
+def F : I -> Type := fun (i : I) => Path I 0 i
+def zero : F 0 := refl
+law bad : PathP F zero zero := refl

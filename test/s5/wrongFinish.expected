@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":3,"typed":2,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"SCHEDULE","def":"run","line":3,"col":22,"message":"event 1 finishes inactive key 0","hint":"finish only an active action"}]}

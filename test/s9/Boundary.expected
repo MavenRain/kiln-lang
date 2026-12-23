@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":15,"typed":13,"laws_discharged":1,"tests_passed":1,"circuit_rows":2048},"diagnostics":[{"code":"AIR_LIMIT","def":"overflow","line":14,"col":1,"message":"circuit exceeds 2048 rows","hint":"use a smaller graph for this proof"}]}

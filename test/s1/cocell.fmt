@@ -1,0 +1,1 @@
+def View : Type := quot (cocell {read : A -> B, next : (X -> Y) -> Z}) by M

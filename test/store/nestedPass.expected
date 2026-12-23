@@ -1,0 +1,1 @@
+{"ok":true,"checked":0,"known":1,"reused":0,"obligations":[{"name":"Listen.depends","kind":"test","ok":true},{"name":"Listen.enabled","kind":"test","ok":true},{"name":"Local.contractId","kind":"contract","ok":true},{"name":"Local.proof","kind":"law","ok":true},{"name":"Local.start","kind":"test","ok":true},{"name":"Local.tail","kind":"test","ok":true}],"diagnostics":[]}

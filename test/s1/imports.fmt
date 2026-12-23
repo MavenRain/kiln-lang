@@ -1,0 +1,7 @@
+-- Items start here.
+import "base.kiln"
+import "lib.kiln" (a, b)
+import Build.Tools
+import #0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef as key
+def src : Root := root "src"
+def out : Root := root "build"

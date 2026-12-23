@@ -1,0 +1,1 @@
+def x : (Fin 2 -> RuleSet 2) -> Type := fun (d : Fin 2 -> RuleSet 2) => Trace 2 d

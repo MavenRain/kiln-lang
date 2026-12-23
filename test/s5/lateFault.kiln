@@ -1,0 +1,2 @@
+target demo : Graph 0 1 := graph 1 nil
+law bad : Path I 0 1 := refl

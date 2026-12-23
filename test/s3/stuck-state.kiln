@@ -1,0 +1,6 @@
+def M : Monoid := monoid 2 0 1 {0, 1, 1, 0}
+def A : Type := carrier M
+def V : Type := quot (cocell {read : Unit -> Bool := see {0 -> 0, 1 -> 1}}) by M
+def answer : A -> Bool := fun (x : A) => observe (unfold V x) {read unit}
+law ends : Path (Prod Bool Bool) (pair (answer 0) (answer 1)) (pair false true) := refl
+law bad : Path (A -> Bool) answer (fun (x : A) => false) := refl

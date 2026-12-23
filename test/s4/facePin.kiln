@@ -1,0 +1,3 @@
+import "lib/Ends.kiln"
+def u : I := hcomp I 0 {#7ca10544e3e5b124a06784bbfd30b40cb838fc7eb62fca640e4a57023d43f77f = 0 => fun (t : I) => t}
+law endpoint : Path I u 1 := refl

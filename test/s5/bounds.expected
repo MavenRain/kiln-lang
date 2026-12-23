@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":1,"typed":0,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"CAP_EXCEEDED","def":"all","line":1,"col":14,"message":"invalid build capacity","hint":"use 0 to 8 rule slots and 1 to 8 workers"}]}

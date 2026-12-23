@@ -1,0 +1,6 @@
+import Base
+test first := flag
+contract accepts : Bool := flag
+law equal : Path Bool flag true := refl
+test blocked := first
+test unrelated := true

@@ -1,0 +1,3 @@
+import "lib/Source.kiln" (value)
+test public := value
+test hidden := secret

@@ -1,0 +1,1 @@
+def bad : Type := Act (Bool -> Bool)

@@ -1,0 +1,2 @@
+import "Build.Tools.kiln" (lhs, rhs)
+law slots : Path (Prod Bool Bool) (pair (lhs true false) (rhs true false)) (pair true false) := refl

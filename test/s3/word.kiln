@@ -1,0 +1,4 @@
+def Byte : Type := Fin 256
+def w : Word256 := pair 255 (pair 1 (pair 2 (pair 3 (pair 4 (pair 5 (pair 6 (pair 7 (pair 8 (pair 9 (pair 10 (pair 11 (pair 12 (pair 13 (pair 14 (pair 15 (pair 16 (pair 17 (pair 18 (pair 19 (pair 20 (pair 21 (pair 22 (pair 23 (pair 24 (pair 25 (pair 26 (pair 27 (pair 28 (pair 29 (pair 30 31))))))))))))))))))))))))))))))
+law ends : Path (Prod Byte Byte) (pair (first w) (second (second (second (second (second (second (second (second (second (second (second (second (second (second (second (second (second (second (second (second (second (second (second (second (second (second (second (second (second (second (second w)))))))))))))))))))))))))))))))) (pair 255 31) := refl
+law image : Path (Option Word256) (fold w) (some w) := refl

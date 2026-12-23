@@ -1,0 +1,19 @@
+def Key : Type := Fin 3
+def Keys : Type := RuleSet 3
+def empty : Keys := nilCell Keys
+def fromA : Keys := push add 0 empty
+def inputs : Key -> Keys := fun (k : Key) => select k {empty, fromA, empty}
+def Run : Type := Trace 3 inputs
+def e : Run := nilCell Run
+def start : Key -> Run -> Run := fun (k : Key) => fun (r : Run) => push start k r
+def finish : Key -> Run -> Run := fun (k : Key) => fun (r : Run) => push finish k r
+def run : Key -> Run := fun (k : Key) => finish k (start k e)
+def serial : Run := append (append (run 0) (run 2)) (run 1)
+def parallel : Run := finish 1 (start 1 (finish 2 (finish 0 (start 2 (start 0 e)))))
+def changed : Run := append (run 1) (append (run 0) (run 2))
+law commute : Path Run (append (run 0) (run 2)) (append (run 2) (run 0)) := refl
+law interleave : Path Run serial parallel := refl
+law observeAll : Path (Prod Keys (Prod Keys Keys)) (pair (before serial 0) (pair (before serial 1) (before serial 2))) (pair empty (pair fromA empty)) := refl
+law missed : Path Keys (before changed 1) empty := refl
+law assoc : Path Run serial (append (run 0) (append (run 2) (run 1))) := refl
+law count : Path Type (digits (classes Run)) (Fin 80) := refl

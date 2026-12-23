@@ -1,0 +1,6 @@
+def Ground : Type 1 := Type
+def Large : Type 65535 := Type 65534
+def End : Ground := I
+def Poly : Type 1 := (A : Type) -> A -> A
+law level : Path (Type 1) Ground Type := refl
+law arrow : Path Type (End -> I) ((x : I) -> End) := refl

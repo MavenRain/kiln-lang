@@ -1,0 +1,11 @@
+import "../s5/Model.kiln"
+def q : Arg := readArg seed
+def longCmd : Cmd := command cc opts (cons q (cons q (cons q (cons q (cons q (cons q (cons q (cons q (cons q (cons q (cons q (cons q nil))))))))))))
+rule one : Rule := action longCmd (cons (output x) nil)
+rule two : Rule := action longCmd (cons (output y) nil)
+rule three : Rule := action longCmd (cons (output z) nil)
+rule four : Rule := action longCmd (cons (output bin) nil)
+rule five : Rule := action longCmd (cons (output (loc out "five")) nil)
+rule six : Rule := action longCmd (cons (output (loc out "six")) nil)
+target wide : Graph 6 2 := graph 2 (cons one (cons two (cons three (cons four (cons five (cons six nil))))))
+prove tooLarge : Graph 6 2 := wide

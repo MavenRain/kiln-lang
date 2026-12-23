@@ -1,0 +1,6 @@
+def Last : Type := RuleSet 65535
+def k : Fin 65535 := 65534
+law last : Path Bool (member (push add k (nilCell Last)) k) true := refl
+law list : Path (Bytes 65535) (cons 255 nil) (cons 255 nil) := refl
+law listZero : Path (List 0 Word256) nil nil := refl
+law wordCount : Path Type (classes Word256) (classes (quot (describe Word256))) := refl

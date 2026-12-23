@@ -1,0 +1,12 @@
+import "Model.kiln"
+target all : Graph 4 2 := graph 2 (cons a (cons b (cons c (cons d nil))))
+def left : Run 4 2 := schedule all "+0-0+1-1+2-2+3-3"
+def right : Run 4 2 := schedule all "+0-0+2-2+1-1+3-3"
+def wide : Run 4 2 := schedule all "+0-0+1+2-2-1+3-3"
+def Key : Type := Fin 4
+def Keys : Type := RuleSet 4
+def needs : Key -> Keys := fun (i : Key) => dependencies all i
+def History : Type := Trace 4 needs
+law diamond : Path (Prod History History) (pair (events left) (events right)) (pair (events wide) (events wide)) := refl
+law cut : Path (Prod Keys Keys) (pair (before (events wide) 3) (needs 1)) (pair (push add 1 (push add 2 (nilCell Keys))) (push add 0 (nilCell Keys))) := refl
+test usesA := member (needs 2) 0

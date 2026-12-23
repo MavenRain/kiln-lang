@@ -1,0 +1,1 @@
+law falseDigest : Path (Digest -> Digest -> Digest) (fun (x : Digest) => fun (y : Digest) => x) (fun (x : Digest) => fun (y : Digest) => y) := refl

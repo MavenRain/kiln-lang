@@ -1,0 +1,3 @@
+import "../s5/coherence.kiln"
+import "../s5/seatView.kiln"
+def joiner : Tables -> Prod Tables (Map (Fin 8) (Fin 8)) := fun (ts : Tables) => pair ts seatMap

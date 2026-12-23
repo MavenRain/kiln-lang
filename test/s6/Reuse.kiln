@@ -1,0 +1,25 @@
+-- A key is a content digest in its own quotient. A slot is local.
+def Key : Type := ActionKey
+def Slot : Type := Fin 8
+def Keys : Type := RuleSet 8
+def Success : Type := Prod (Map Output Digest) (Map SourceFile Digest)
+def Cache : Type := Map Key Success
+def Probe : Type := Option Success
+def empty : Keys := nilCell Keys
+-- Only complete, verified, eligible results occur in this lookup.
+def issue : Slot -> Probe -> Keys := fun (j : Slot) => fun (p : Probe) => select (isSome p) {push add j empty, empty}
+def Hit : Type := (m : Cache) -> (k : Key) -> (j : Slot) -> (v : Success) -> Path Probe (get k m) (some v) -> Keys
+-- B9. A successful lookup excludes a start at any slot.
+law B9 : Path Hit (fun (m : Cache) => fun (k : Key) => fun (j : Slot) => fun (v : Success) => fun (p : Path Probe (get k m) (some v)) => issue j (get k m)) (fun (m : Cache) => fun (k : Key) => fun (j : Slot) => fun (v : Success) => fun (p : Path Probe (get k m) (some v)) => empty) := line (i : I) => fun (m : Cache) => fun (k : Key) => fun (j : Slot) => fun (v : Success) => fun (p : Path Probe (get k m) (some v)) => issue j (at p i)
+law miss : Path (Slot -> Keys) (fun (j : Slot) => issue j none) (fun (j : Slot) => push add j empty) := refl
+def G : Type := Graph 8 8
+def Plan : Type := Slot -> Key
+def Results : Type := Slot -> Success
+def Lookups : Type := Slot -> Probe
+-- Pad unused slots with empty results. They cannot start.
+def lookup : G -> Plan -> Cache -> Lookups := fun (g : G) => fun (k : Plan) => fun (m : Cache) => fun (j : Slot) => select (member (actions g) j) {some (pair blank blank), get (k j) m}
+def starts : Lookups -> Keys := fun (p : Lookups) => append (append (append (issue 0 (p 0)) (issue 1 (p 1))) (append (issue 2 (p 2)) (issue 3 (p 3)))) (append (append (issue 4 (p 4)) (issue 5 (p 5))) (append (issue 6 (p 6)) (issue 7 (p 7))))
+def Complete : G -> Plan -> Cache -> Results -> Type := fun (g : G) => fun (k : Plan) => fun (m : Cache) => fun (v : Results) => (j : Slot) -> Path Probe (lookup g k m j) (some (v j))
+def Repeat : Type := (g : G) -> (k : Plan) -> (m : Cache) -> (v : Results) -> Complete g k m v -> Keys
+-- B11. The same plan and a complete reusable cache give no starts.
+law B11 : Path Repeat (fun (g : G) => fun (k : Plan) => fun (m : Cache) => fun (v : Results) => fun (p : Complete g k m v) => starts (lookup g k m)) (fun (g : G) => fun (k : Plan) => fun (m : Cache) => fun (v : Results) => fun (p : Complete g k m v) => empty) := line (i : I) => fun (g : G) => fun (k : Plan) => fun (m : Cache) => fun (v : Results) => fun (p : Complete g k m v) => starts (fun (j : Slot) => at (p j) i)

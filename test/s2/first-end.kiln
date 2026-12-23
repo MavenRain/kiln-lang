@@ -1,0 +1,4 @@
+def id : I -> I := fun (i : I) => i
+def twice : (I -> I) -> I -> I := fun (f : I -> I) => fun (x : I) => f (f x)
+def step : I -> I := twice (twice (twice (twice (twice (twice (twice (twice (twice (twice (twice id))))))))))
+law bad : Path I 1 1 := line (i : I) => step i

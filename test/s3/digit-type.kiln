@@ -1,0 +1,1 @@
+def x : Type := digits (Prod Bool Bool)

@@ -1,0 +1,1 @@
+{"ok":false,"diagnostics":[{"code":"STORE_NAME","def":"","line":0,"col":0,"message":"invalid stored name","hint":"use a module name and a simple member name"}]}

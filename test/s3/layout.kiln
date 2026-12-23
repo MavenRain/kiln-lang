@@ -1,0 +1,8 @@
+-- data
+def M:Monoid:=monoid 02 00 01{0,1,1,0}
+def P:Presentation:=present(cell{put:Fin 02:=gen{00,01}})by M
+def X:Type:=quot P
+def a:X:=push put 01(nilCell X)
+def Y:Type:=quot(cocell{look:Fin 1->Fin 2:=see{0->1,1->0}})by M
+law both:Path(Prod(carrier M)(Fin 2))(pair(fold a)(observe(unfold Y 1){look 0}))(pair 01 1):=refl
+law chosen:Path I(select false{1,0})1:=refl

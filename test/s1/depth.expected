@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":0,"typed":0,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"PARSE_DEPTH","def":"d","line":1,"col":139,"message":"term nesting exceeds 128 levels","hint":"split the term into smaller definitions"}]}

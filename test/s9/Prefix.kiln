@@ -1,0 +1,5 @@
+prove done : Graph 0 1 := graph 1 nil
+law beforeFault : Path (Graph 0 1) done (graph 1 nil) := refl
+test ready := true
+prove bad : Bool := true
+prove later : Graph 0 1 := done

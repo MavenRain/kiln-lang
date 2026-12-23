@@ -1,0 +1,3 @@
+import Pair
+def keep : Bool := first sample
+test visible := keep

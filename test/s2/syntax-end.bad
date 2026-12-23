@@ -1,0 +1,1 @@
+def x : I := hcomp I 0 {i = x => t}

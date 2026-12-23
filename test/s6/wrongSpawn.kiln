@@ -1,0 +1,3 @@
+import "../s5/Model.kiln"
+def T : Type := Act (ProcResult 512 1024)
+def bad : T := spawn a

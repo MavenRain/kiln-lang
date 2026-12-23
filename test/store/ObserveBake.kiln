@@ -1,0 +1,5 @@
+import Bake
+law live : Path Tool cc (program "/tools/cc" h false) := refl
+law pin : Path Tool frozen (program "/tools/cc" h true) := refl
+law graph : Path (Graph 1 1) all (graph 1 (cons a nil)) := refl
+test kept := member (actions all) 0

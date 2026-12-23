@@ -1,0 +1,4 @@
+def Pick : Type := Bool -> Digest -> Digest -> Option Digest
+law someChoice : Path Pick (fun (b : Bool) => fun (x : Digest) => fun (y : Digest) => select b {some x, some y}) (fun (b : Bool) => fun (x : Digest) => fun (y : Digest) => some (select b {x, y})) := refl
+def presentAt : Bool -> Digest -> Option Digest := fun (b : Bool) => fun (x : Digest) => select b {none, some x}
+law mixed : Path (Digest -> Prod Bool Bool) (fun (x : Digest) => pair (isSome (presentAt false x)) (isSome (presentAt true x))) (fun (x : Digest) => pair false true) := refl

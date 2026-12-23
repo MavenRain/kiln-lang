@@ -1,0 +1,1 @@
+def x : I := let y : I := 0

@@ -1,0 +1,12 @@
+def M : Monoid := monoid 1 0 1 {0}
+def R : Type := RuleSet 2
+def D : Type := Map Bool Unit
+def L : Type := List 2 Bool
+def Q : Type := quot (cocell {set : Unit -> R := see {2 -> 0}, list : Unit -> L := see {5 -> 0}, map : Unit -> D := see {3 -> 0}}) by M
+def x : Q := unfold Q 0
+def s : R := push add 1 (nilCell R)
+def d : D := put true unit (put false unit blank)
+def l : L := cons false (cons true nil)
+law ranked : Path (Prod R (Prod L D)) (pair (observe x {set unit}) (pair (observe x {list unit}) (observe x {map unit}))) (pair s (pair l d)) := refl
+law lookup : Path (Prod Bool (Prod Bool Bool)) (pair (select s {false, false, true, false}) (pair (select l {false, false, false, false, false, true, false}) (select d {false, false, false, true}))) (pair true (pair true true)) := refl
+law across : Path (Unit -> D) (fun (u : Unit) => observe x {map u}) (fun (u : Unit) => d) := refl

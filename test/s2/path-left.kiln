@@ -1,0 +1,1 @@
+law bad : Path I 0 1 := line (i : I) => 1

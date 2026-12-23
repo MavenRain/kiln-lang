@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":1,"typed":0,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"MONOID_SIZE","def":"x","line":1,"col":26,"message":"monoid size is outside 1 to 16","hint":"use a table with 1 to 16 elements"}]}

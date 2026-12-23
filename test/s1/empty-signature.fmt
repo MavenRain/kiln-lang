@@ -1,0 +1,1 @@
+def Unit : Type := quot (cell {}) by One

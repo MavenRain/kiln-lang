@@ -1,0 +1,5 @@
+import "Model.kiln"
+rule other : Rule := action firstCmd (cons (output x) nil)
+target both : Graph 2 1 := graph 1 (cons a (cons other nil))
+def once : Run 2 1 := schedule both "+0-0"
+law shared : Path (Prod Rule (RuleSet 2)) (pair a (actions both)) (pair other (push add 0 (nilCell (RuleSet 2)))) := refl

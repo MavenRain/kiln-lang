@@ -1,0 +1,3 @@
+import "Alpha.kiln"
+-- This declaration must not move the diagnostic for the cycle.
+def unrelated : Bool := true

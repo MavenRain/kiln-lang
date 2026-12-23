@@ -1,7 +1,19 @@
 # kiln-lang plan (S0, 2026-12-21)
 
 Read the [request](USER-ASK.md) and the [design](DESIGN.md). S0 is the
-seed. The other rows describe future work.
+seed. The rows give the scope and gates of each slice. The checked
+S3 fragment is in [F1](F1.md). See [the S4 guide](STORE.md) for the
+checked store, commands and transaction rules. See [the S5 guide](BUILD.md)
+for the literature, build presentations, laws and reference executor.
+Use [the S6 guide](RUN.md) for the file runner and its evidence.
+Use [the S7 guide](WORKERS.md) for the worker policy, memory bound
+and checked build of the compiler. See [S8](PROOF.md) for the
+component protocol, [references](PROOF-SOURCES.md) and
+[vector and error checks](PROOF-TESTS.md).
+See [S9](AIR.md), its [sources](AIR-SOURCES.md) and its
+[test guide](AIR-TESTS.md) for bounded proofs of Kiln steps.
+See [S10](NATIVE.md) for native runners, the C99 output and the
+missing platform evidence.
 
 ## Rules for each slice and handoff
 
@@ -85,6 +97,132 @@ Linux image gate.
   laws.
 - Repeat the diamond, the cutoff case and the tool change in S9 and S12
   with a proof.
+
+## S6 findings for the next gate
+
+Retain the statements in design section 6. The [reuse laws](../test/s6/Reuse.kiln)
+are paths over eligible cache lookups. The C checks of a real run
+are separate evidence. The [file tests](../test/run.c) refute two
+unconditional readings. With both successes retained, A, B, A
+changes the key twice and runs twice in total. An interrupt after
+one of two known misses starts can leave the second one unstarted.
+Keep the cache history and the completion condition explicit in
+S7. See [the law table](RUN.md#laws-and-evidence) for the evidence
+and the owner decisions still needed. S8, S9 and S12 stay in scope
+as core proof work. No S6 test supplies a proof of a real run.
+
+## S7 findings for the next gate
+
+Keep [the S5 reference](BUILD.md#pure-reference-execution) independent.
+The [worker tests](../test/workers.c) observe real processes. The
+[graph tests](../test/graphs.c) also compare fixed and observed
+orders on the same source and tool responses. Keep the kernel paths,
+finite model comparisons and host observations separate. No C test
+supplies the general local rank equations in B7stores.
+
+The worker bound includes repeat processes. Each repeated action
+occupies one lane. Keep both B13 inclusions separate. With one worker
+and two misses, early failure under stop starts only the first key.
+Keep-going starts the independent second key. Neither policy can
+start a failed producer's dependents. An interrupt can leave a
+prefix under either policy. Keep the B12 retained-key example.
+
+The compiler target uses the declared source package and a measured
+tool digest. Keep a matching fresh Makefile build for comparison.
+Stable host files and tool behaviour remain assumptions. In S8 check
+the literature, sources, parameters, independent vectors, masking
+and the BCS hypotheses in the QROM. Keep S9 and S12 in the core
+plan. They still need evidence for the diamond, cutoff and changed
+tool, including the links between a cache hit and its earlier proof.
+
+## S8 findings for the next gate
+
+The C verifier checks a masked word against an expected commitment
+and public value. It runs without the prover. The gate checks all
+eight supported sizes. It includes two transcripts with valid
+authentication paths and false equations. Test the full record,
+including the final constant. A valid path alone cannot decide it.
+
+The masking argument covers honest public coins and a bounded
+number of oracle answers. The transfer to the exact hash chain,
+private authentication paths, a supplied root and the QROM remains
+open. The present bounds do not establish the 128-bit target.
+Keep DECIDE-6 open. Do not infer security from the C tests.
+
+The S8 findings call for the S9 AIR for key derivation, cache lookup, scheduling
+and output binding, LogUp, `prove` and a host verifier. Bind the
+public plan, sources, tool digests, k, cache commitment, outcomes
+and outputs. Check shape on one plan with different contents.
+Keep digest witnesses separate from bounded file hashing inside
+the proof. Repeat the diamond, early cutoff and tool change with
+proofs in S9 and S12. S12 needs linked proofs of hits, replay
+checks and cost measurements. Keep both B12 and B13 questions.
+
+## S9 findings for the next gate
+
+The checker compiles a closed graph and counts the padded rows
+of each complete `prove` item. The [host](AIR.md) uses LogUp
+to bind byte reads to suppliers. It checks Keccak, both key
+formats, lookup against the initial cache, logical visits and
+output bindings. Use the public statement and a separate initial
+commitment. A checked circuit alone gives no proof.
+
+The [live checks](AIR-TESTS.md) cover the diamond, cutoff, complete
+reuse, changed tool and changed contents. Compare the same common
+choices in the pure model, actual run and clean run. In the two
+cold cases the plan and empty cache commitments agree. The source
+and result commitments differ. Each has 1127 used rows, 2048 padded
+rows and 7227856 proof bytes. Check work counts separately from
+time. False keys, hits, visits and output bindings fail even with
+valid tree paths.
+
+The host must check eligibility, availability, success, repeat
+results and publication. Preserve the assumptions for B7 and B8
+and the B12 and B13 counterexamples. Keep the [security gaps](AIR-SOURCES.md)
+open. S9 accepts replay. In S12 repeat the three proof cases,
+check use records and links, and compare aggregation with linked
+session proofs. Measure rows, bytes, time and peak memory by action
+count. Keep the proof file, MCP and HTTP work there.
+
+The checked build now fills the 64 member package. Keep the
+Makefile and the response order. For S10 begin with the TinyCC
+back ends, retain C99 and record each platform actually tested.
+Do not infer Linux behaviour from a macOS run.
+
+## S10 findings for the next gate
+
+On 2026-12-23 the full gate `s10-check` passed on macOS arm64 with
+TinyCC, after a fresh build. `s10-sweep` also passed there. It counted
+270 runs of 90 compiled runners, 1719 accepted graphs, 196482 cyclic
+graphs, and 5157 file predictions and runs. S10 has no release.
+The [native guide](NATIVE.md) gives the commands, the emission rules,
+the limits and the tests. Native runs exist only on macOS arm64 with
+TinyCC. There is no evidence for Linux x86_64 or Linux aarch64. Those
+parts of the S10 row stay open. A run in a VM or by emulation does
+not close a native Linux gate.
+
+langc writes the plan table and the text of nine source units into
+one C99 file. TinyCC compiles that file to the runner. With `--c99`
+the file is the result. The [encoder test](../test/s10/encode.c)
+compares the plan table with the bytes of a separate encoder. The
+[pair test](../test/s10/pair.c) compares the trees and stores of langc
+and a runner. It has no expected bytes for a store, so two equal wrong
+stores can pass. The [graph test](../test/s10/graphs90.c) compares 90
+compiled runners with the model. Only `s10-sweep` runs it. These tests
+are not proofs.
+
+The S10 row requires agreement on all domain checks. The comparison
+of a runner with langc has no test yet for three workers, an alias, a
+comment edit that gives an equal object, a new runner after a new
+tool, discovery, packages or a damaged journal. SIGINT to a runner
+also has no test. Compare this list with the domain checks above
+before a claim of agreement.
+
+The self-build package stays at 64 members. src/native_text.h is a new
+header. S10 removed src/package.h, and its text is now in src/stage.c.
+A new source file needs a free place first. For S11 begin with a check
+of each export format. Compare the output digests of each export with
+the native runner, and name the platform. Keep S12 in the core plan.
 
 ## Open decisions
 

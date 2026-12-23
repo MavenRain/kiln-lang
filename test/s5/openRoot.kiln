@@ -1,0 +1,2 @@
+def label : Root -> Type := fun (r : Root) => Loc r
+def bad : Root -> Output := fun (r : Root) => output (loc r "item")

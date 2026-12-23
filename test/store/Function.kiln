@@ -1,0 +1,4 @@
+import Base
+def id : Bool -> Bool := fun (b : Bool) => b
+def forward : Bool := id flag
+test works := select forward {true, true}

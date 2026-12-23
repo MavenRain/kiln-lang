@@ -1,0 +1,1 @@
+{"ok":false,"checked":1,"known":0,"reused":0,"obligations":[{"name":"PrefixPin.pinned","kind":"test","ok":true}],"diagnostics":[{"code":"IMPORT_MISSING","def":"","line":2,"col":8,"message":"missing import or reference","hint":"check the path, module, selection or hash"}]}

@@ -1,0 +1,8 @@
+def No : Type := Trace 0 (fun (x : Fin 0) => nilCell (RuleSet 0))
+def Independent : Type := Trace 8 (fun (x : Fin 8) => nilCell (RuleSet 8))
+law noKeys : Path Type (digits (classes No)) (Fin 1) := refl
+law independent : Path Type (digits (classes Independent)) (Fin 65536) := refl
+law two64 : Path Type (digits (classes (RuleSet 64))) (Fin 18446744073709551616) := refl
+law singleton : Path Type (digits (classes (Bytes 0))) (Fin 1) := refl
+law map : Path Type (digits (classes (Map (List 0 Word256) Bool))) (Fin 3) := refl
+law byte : Path (Bytes 65535) nil (cons 0 nil) := refl

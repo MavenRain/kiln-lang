@@ -1,0 +1,10 @@
+import "../s5/Model.kiln"
+rule broken : Rule := action (command cc opts (cons (literal "fail") (cons (writeArg x) nil))) (cons (output x) nil)
+def spareCmd : Cmd := command cc opts (cons (readArg text) (cons (writeArg z) nil))
+rule spare : Rule := action spareCmd (cons (output z) nil)
+rule twin : Rule := action spareCmd (cons (output z) nil)
+target policy : Graph 4 2 := graph 1 (cons broken (cons spare (cons twin (cons b nil))))
+def Keys : Type := RuleSet 4
+def noKeys : Keys := nilCell Keys
+law aliasAndEdge : Path (Prod Rule (Prod Keys Keys)) (pair spare (pair (actions policy) (dependencies policy 3))) (pair twin (pair (push add 3 (push add 1 (push add 0 noKeys))) (push add 0 noKeys))) := refl
+test admitted := member (actions policy) 1

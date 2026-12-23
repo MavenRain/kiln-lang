@@ -1,0 +1,5 @@
+def M : Monoid := monoid 3 0 2 {0, 1, 2, 1, 1, 1, 2, 2, 2}
+def C : Type := carrier (Tw M)
+def p : C := pair 1 1
+def q : C := pair 2 2
+law bad : Path C (times (Tw M) q p) (pair 2 2) := refl

@@ -1,0 +1,5 @@
+def F : I -> Type := fun (i : I) => Path I 0 i
+def base : F 0 := refl
+def rise : F 1 := line (i : I) => i
+contract section : PathP F base rise := line (i : I) => line (j : I) => meet i j
+law start : Path (F 0) (at section 0) base := refl

@@ -1,0 +1,1 @@
+def app : F a (G b) := cc.compile (input src "lex.c") (out "lex.o")

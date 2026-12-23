@@ -1,0 +1,4 @@
+def P : Type := Path I 0 0
+def box : I -> P -> I -> I := fun (k : I) => fun (p : P) => fun (i : I) => hcomp I 0 {i = 1 => fun (t : I) => meet t (join k (at p i))}
+def zero : P -> I -> I := fun (p : P) => fun (i : I) => hcomp I 0 {i = 1 => fun (t : I) => meet t (join 0 (at p i))}
+law specialize : Path (P -> I -> I) (box 0) zero := refl

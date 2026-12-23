@@ -1,0 +1,2 @@
+import Base
+def constant : Path Bool true true := line (i : I) => Base.flag

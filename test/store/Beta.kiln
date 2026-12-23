@@ -1,0 +1,2 @@
+import Alpha
+def child : Bool := Alpha.seed

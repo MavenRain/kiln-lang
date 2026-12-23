@@ -1,0 +1,5 @@
+import "../s5/Model.kiln"
+def read : Arg := readArg (loc src "p")
+def batch : Cmd := command cc opts (cons read (cons (readArg seed) (cons (readArg text) (cons (readArg (loc src "q")) (cons (readArg (loc src "r")) (cons (readArg (loc src "s")) (cons (readArg (loc src "t")) (cons (readArg (loc src "u")) (cons (readArg (loc src "v")) nil)))))))))
+rule many : Rule := action batch (cons (output x) nil)
+prove tooWide : Graph 1 1 := graph 1 (cons many nil)

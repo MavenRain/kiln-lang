@@ -1,0 +1,4 @@
+def Q : Type := List 65535 Word256
+law kept : Path Type (classes Q) (classes (List 65535 Word256)) := refl
+def x : Type := digits (classes Q)
+law later : Path I 1 1 := refl

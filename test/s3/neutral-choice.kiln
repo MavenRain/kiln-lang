@@ -1,0 +1,3 @@
+def const : Bool -> I := fun (x : Bool) => select x {1, 1}
+law same : Path (Bool -> I) const (fun (x : Bool) => 1) := refl
+law product : Path (Prod Unit Unit -> I) (fun (p : Prod Unit Unit) => select p {0}) (fun (p : Prod Unit Unit) => 0) := refl

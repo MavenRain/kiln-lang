@@ -1,0 +1,3 @@
+def F : I -> Type := fun (i : I) => Path I 0 i
+def up : F 1 := line (j : I) => j
+law bad : PathP F refl up := line (i : I) => up

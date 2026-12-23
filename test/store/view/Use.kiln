@@ -1,0 +1,7 @@
+import "Base.kiln" (live)
+def copy : Bool := Base.live
+def wrap : Bool := Use.copy
+test checks := select Use.wrap {true, true}
+contract accepts : Bool := select Use.copy {true, true}
+contract exact : Path Bool Use.wrap Use.copy := refl
+law equals : Path Bool Use.wrap Use.copy := refl

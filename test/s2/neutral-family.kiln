@@ -1,0 +1,7 @@
+def P : (A : I -> Type) -> A 0 -> A 1 -> Type := fun (A : I -> Type) => fun (a : A 0) => fun (b : A 1) => PathP A a b
+def use : (A : I -> Type) -> (a : A 0) -> (b : A 1) -> P A a b -> (i : I) -> A i := fun (F : I -> Type) => fun (x : F 0) => fun (y : F 1) => fun (p : P F x y) => fun (j : I) => at p j
+def Left : Type 1 := (A : I -> Type) -> (a : A 0) -> (b : A 1) -> P A a b -> A 0
+def Right : Type 1 := (A : I -> Type) -> (a : A 0) -> (b : A 1) -> P A a b -> A 1
+law first : Path Left (fun (F : I -> Type) => fun (x : F 0) => fun (y : F 1) => fun (p : P F x y) => use F x y p 0) (fun (A : I -> Type) => fun (a : A 0) => fun (b : A 1) => fun (p : P A a b) => a) := refl
+law last : Path Right (fun (F : I -> Type) => fun (x : F 0) => fun (y : F 1) => fun (p : P F x y) => use F x y p 1) (fun (A : I -> Type) => fun (a : A 0) => fun (b : A 1) => fun (p : P A a b) => b) := refl
+law dependentEta : Path ((A : I -> Type) -> (a : A 0) -> (b : A 1) -> P A a b -> P A a b) (fun (F : I -> Type) => fun (x : F 0) => fun (y : F 1) => fun (p : P F x y) => line (j : I) => use F x y p j) (fun (A : I -> Type) => fun (a : A 0) => fun (b : A 1) => fun (p : P A a b) => p) := refl

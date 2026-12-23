@@ -1,0 +1,2 @@
+import "../s5/Model.kiln"
+def bad : Cmd := command cc opts (cons (packArg seed) (cons (packArg text) nil))

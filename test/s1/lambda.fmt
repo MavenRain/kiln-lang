@@ -1,0 +1,1 @@
+def identity : (A : Type) -> A -> A := fun (A : Type) => fun (x : A) => x

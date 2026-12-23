@@ -1,0 +1,3 @@
+def M : Monoid := monoid 2 0 1 {0, 1, 1, 0}
+def V : Type := quot (cocell {read : Unit -> Bool := see {0 -> 0, 1 -> 1}}) by M
+def x : carrier M := fold (unfold V 0)

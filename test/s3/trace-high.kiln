@@ -1,0 +1,7 @@
+def R : Type := RuleSet 8
+def needed : R := push add 7 (nilCell R)
+def Q : Type := Trace 8 (fun (i : Fin 8) => needed)
+def finish : Q := push finish 7 (nilCell Q)
+def start : Q := push start 6 (nilCell Q)
+law order : Path (Prod R R) (pair (before (append finish start) 6) (before (append start finish) 6)) (pair needed (nilCell R)) := refl
+law repeated : Path R (before (append (append start finish) start) 6) needed := refl

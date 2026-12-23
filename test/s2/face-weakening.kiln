@@ -1,0 +1,4 @@
+def cap : (i : I) -> Path I 0 i -> I := fun (i : I) => fun (p : Path I 0 i) => hcomp I 0 {i = 1 => fun (t : I) => meet t (at p 1)}
+def hidden : (i : I) -> Path I 0 i -> I := fun (i : I) => fun (p : Path I 0 i) => let j : I := i in hcomp I 0 {j = 1 => fun (t : I) => meet t j}
+law useEnd : Path ((i : I) -> Path I 0 i -> I) cap (fun (i : I) => fun (p : Path I 0 i) => i) := refl
+law alias : Path ((i : I) -> Path I 0 i -> I) hidden cap := refl

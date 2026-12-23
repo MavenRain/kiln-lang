@@ -1,0 +1,1 @@
+def huge : Type 1 := Type 65536

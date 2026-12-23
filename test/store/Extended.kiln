@@ -1,0 +1,4 @@
+import Base
+import "more/Base.kiln" (flag)
+import Base
+law found : Path Bool Base.extra false := refl

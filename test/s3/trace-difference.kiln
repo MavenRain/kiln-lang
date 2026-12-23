@@ -1,0 +1,5 @@
+def R : Type := RuleSet 2
+def T : Type := Trace 2 (fun (k : Fin 2) => select k {nilCell R, push add 0 (nilCell R)})
+def a : T -> T := fun (t : T) => push finish 0 t
+def b : T -> T := fun (t : T) => push start 1 t
+law bad : Path (T -> T) (fun (t : T) => b (a t)) (fun (t : T) => a (b t)) := refl

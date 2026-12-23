@@ -1,0 +1,3 @@
+import "lib/Source.kiln" (value)
+import Source
+test leak := secret

@@ -1,0 +1,8 @@
+def G : I -> Type := fun (i : I) => Path I 0 i
+def seed : G 0 := refl
+def moved : (i : I) -> G i := fun (i : I) => transport G 0 i seed
+law source : Path (G 0) (moved 0) seed := refl
+law arrival : Path (G 1) (moved 1) (line (i : I) => i) := refl
+law through : Path (I -> I -> I) (fun (i : I) => fun (j : I) => at (moved i) j) (fun (i : I) => fun (j : I) => meet j i) := refl
+law identity : Path ((A : I -> Type) -> (i : I) -> A i -> A i) (fun (A : I -> Type) => fun (i : I) => fun (x : A i) => transport A i (join i 0) x) (fun (B : I -> Type) => fun (j : I) => fun (x : B j) => x) := refl
+law constant : Path (I -> I) (transport (fun (i : I) => I -> I) 1 0 (fun (x : I) => x)) (fun (i : I) => i) := refl

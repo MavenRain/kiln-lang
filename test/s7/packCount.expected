@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":2,"typed":1,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"CAP_EXCEEDED","def":"bad","line":2,"col":18,"message":"too many source packages","hint":"use at most one packArg per command"}]}

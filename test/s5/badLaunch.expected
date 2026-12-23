@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":4,"typed":3,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"BUILD_POINT","def":"p","line":4,"col":23,"message":"key has no start","hint":"select a representative action"}]}

@@ -1,0 +1,8 @@
+-- before
+def a : Type := Fin 2
+-- in the first type
+-- after a
+-- before b
+test b := a
+-- last
+-- end

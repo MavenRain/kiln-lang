@@ -1,0 +1,2 @@
+def a : Bytes 2 := nil
+def x : Bytes 3 := a

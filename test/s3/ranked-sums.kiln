@@ -1,0 +1,6 @@
+def M : Monoid := monoid 1 0 1 {0}
+def A : Type := Option (Sum Unit Bool)
+def Q : Type := quot (cocell {get : Prod Unit Unit -> A := see {3 -> 0}}) by M
+def x : A := observe (unfold Q 0) {get (pair unit unit)}
+law answer : Path A x (some (inr true)) := refl
+law branch : Path Bool (select x {false, false, false, true}) true := refl

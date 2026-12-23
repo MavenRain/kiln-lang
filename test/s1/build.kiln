@@ -1,0 +1,1 @@
+def plan :Loc r -> Rule -> (Graph n -> RuleSet n -> Trace n) :=schedule

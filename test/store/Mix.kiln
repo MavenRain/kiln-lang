@@ -1,0 +1,5 @@
+import Base
+import #5c961bd560aacc8f494be12a924c1b15325b277ecb255053d6e9aa0860571cc7 as pinned
+def observed : Prod Bool Bool := pair flag pinned
+test left := select (first observed) {true, true}
+law keep : Path Bool (second observed) true := refl

@@ -1,0 +1,1 @@
+{"ok":true,"checked":3,"known":0,"reused":0,"obligations":[{"name":"Use.accepts","kind":"contract","ok":true},{"name":"Use.checks","kind":"test","ok":true},{"name":"Use.equals","kind":"law","ok":true},{"name":"Use.exact","kind":"contract","ok":true}],"diagnostics":[]}

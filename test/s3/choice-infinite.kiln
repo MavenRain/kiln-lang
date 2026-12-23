@@ -1,0 +1,1 @@
+def x : I := select 0 {0, 1}

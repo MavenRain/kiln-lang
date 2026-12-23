@@ -1,0 +1,1 @@
+{"ok":false,"checked":1,"known":0,"reused":0,"obligations":[{"name":"Group.broken","kind":"law","ok":false}],"diagnostics":[{"code":"PATH_BOUNDARY","def":"broken","line":2,"col":32,"message":"wrong path value at 1","hint":"check the second endpoint"}]}

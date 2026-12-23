@@ -1,0 +1,1 @@
+test apply:=((fun(x:A)=>x) ((f y))) (g ((h z)))

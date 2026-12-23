@@ -1,0 +1,5 @@
+def choose : (r : Root) -> Loc r := fun (r : Root) => loc r "sub/./item"
+def Family : I -> Type := fun (i : I) => (a : Root) -> (b : Root) -> (p : Path Root a b) -> Loc (at p i)
+law alongRoot : PathP Family (fun (a : Root) => fun (b : Root) => fun (p : Path Root a b) => choose a) (fun (a : Root) => fun (b : Root) => fun (p : Path Root a b) => choose b) := line (i : I) => fun (a : Root) => fun (b : Root) => fun (p : Path Root a b) => loc (at p i) "sub/item"
+law image : Path ((r : Root) -> Type) (fun (r : Root) => quot (describe (Loc r))) (fun (r : Root) => Loc r) := refl
+law result : Path (Loc (outputRoot "obj")) (choose (outputRoot "obj")) (loc (outputRoot "obj") "sub/item") := refl

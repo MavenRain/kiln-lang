@@ -1,0 +1,8 @@
+def M : Monoid := monoid 2 0 3 {0, 1, 1, 0}
+def P : Presentation := present (cocell {move : Bool -> Unit := see {0 -> 0, 0 -> 1, 0 -> 1, 0 -> 0}, read : Unit -> Bool := see {0 -> 0, 1 -> 1}}) by M
+def Q : Type := quot P
+def a : Q := unfold Q 0
+def testRead : Bool -> Bool := fun (i : Bool) => observe a {move i, read unit}
+law steps : Path (Prod Bool Bool) (pair (testRead true) (observe a {move true, move true, read unit})) (pair true false) := refl
+law argument : Path Bool (testRead false) false := refl
+law reuse : Path Type (quot (describe Q)) Q := refl

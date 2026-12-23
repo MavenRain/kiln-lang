@@ -1,0 +1,1 @@
+{"ok":false,"diagnostics":[{"code":"IO","def":"","line":0,"col":0,"message":"cannot access the store","hint":"check the database path and permissions"}]}

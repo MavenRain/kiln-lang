@@ -1,0 +1,8 @@
+def id : (A : Type) -> A -> A := fun (T : Type) => fun (z : T) => z
+def use : (A : Type) -> (B : A -> Type) -> ((a : A) -> B a) -> (a : A) -> B a := fun (X : Type) => fun (Y : X -> Type) => fun (f : (i : X) -> Y i) => fun (x : X) => f x
+def D : I -> Type := fun (i : I) => Path I 0 i
+def grow : (i : I) -> D i := fun (i : I) => line (j : I) => meet j i
+law beta : Path I (id I 1) 1 := refl
+law alpha : Path ((X : Type) -> X -> X) id (fun (B : Type) => fun (a : B) => a) := refl
+law subst : Path ((i : I) -> D i) (use I D grow) grow := refl
+law under : Path (I -> I -> I) ((fun (x : I) => fun (y : I) => fun (x : I) => y) 1) (fun (x : I) => fun (y : I) => x) := refl

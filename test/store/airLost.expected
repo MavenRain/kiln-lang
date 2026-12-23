@@ -1,0 +1,1 @@
+{"ok":false,"checked":0,"known":0,"reused":0,"obligations":[{"name":"Empty.emptyPlan","kind":"prove","ok":false},{"name":"Empty.noVisits","kind":"law","ok":null}],"diagnostics":[{"code":"AIR_TYPE","def":"emptyPlan","line":1,"col":19,"message":"expected a graph for prove","hint":"give a bounded Graph type"}]}

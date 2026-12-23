@@ -1,0 +1,1 @@
+{"ok":false,"checked":0,"known":0,"reused":1,"obligations":[{"name":"EffectStore.access","kind":"law","ok":null}],"diagnostics":[{"code":"READ_UNDECLARED","def":"probe","line":1,"col":78,"message":"item probe reads undeclared src/seed.c","hint":"use an input of the selected rule"}]}

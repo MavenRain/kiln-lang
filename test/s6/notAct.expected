@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":1,"typed":0,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"FINITE_TYPE","def":"bad","line":1,"col":24,"message":"expected a finite quotient","hint":"give a concrete finite data type"}]}

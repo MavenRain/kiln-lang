@@ -1,0 +1,15 @@
+def A : Type := Sum Unit Bool
+def B : Type := Prod A (Option (Fin 7))
+def a : A := inl unit
+def b : A := inr true
+def p : B := pair b (some 6)
+law parts : Path B (pair (first p) (second p)) (pair (inr true) (some 6)) := refl
+law eta : Path (B -> B) (fun (q : B) => pair (first q) (second q)) (fun (q : B) => q) := refl
+def swap : Prod Bool Unit -> Prod Unit Bool := fun (q : Prod Bool Unit) => pair (second q) (first q)
+law swapped : Path (Prod Unit Bool) (swap (pair true unit)) (pair unit true) := refl
+def xs : List 3 A := cons a (cons b nil)
+def bs : Bytes 2 := cons 255 (cons 0 nil)
+law list : Path (List 3 A) xs (cons (inl unit) (cons (inr true) nil)) := refl
+law bytes : Path (List 2 (Fin 256)) bs (cons 255 (cons 0 nil)) := refl
+law data : Path Type (quot (describe B)) B := refl
+law ordinals : Path (Prod Unit Bool) (pair unit false) (pair unit (select true {true, false})) := refl

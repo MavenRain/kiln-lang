@@ -1,0 +1,1 @@
+def bad : ProcArm := select Exited {Exited, Signalled, SpawnFault, TimedOut}

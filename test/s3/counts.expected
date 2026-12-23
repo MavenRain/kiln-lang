@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":true,"counts":{"parsed":14,"typed":14,"laws_discharged":13,"tests_passed":0,"circuit_rows":0},"diagnostics":[]}

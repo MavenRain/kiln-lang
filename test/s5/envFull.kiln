@@ -1,0 +1,2 @@
+import "Model.kiln"
+def bad : Settings := settings x (limits 1 1 1) (cons (binding "E0" "v") (cons (binding "E1" "v") (cons (binding "E2" "v") (cons (binding "E3" "v") (cons (binding "E4" "v") (cons (binding "E5" "v") (cons (binding "E6" "v") (cons (binding "E7" "v") (cons (binding "E8" "v") nil)))))))))

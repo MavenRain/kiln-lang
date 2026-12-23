@@ -1,0 +1,4 @@
+def Size : Presentation -> Type := fun (p : Presentation) => classes (quot p)
+def Indices : Presentation -> Presentation := fun (p : Presentation) => describe (Size p)
+law code : Path (Presentation -> Type) (fun (p : Presentation) => quot (Indices p)) Size := refl
+law concrete : Path Type (digits (Size (describe (RuleSet 3)))) (Fin 8) := refl

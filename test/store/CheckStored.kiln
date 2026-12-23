@@ -1,0 +1,2 @@
+import Identity
+law both : Path (Bool -> Bool) id second := refl

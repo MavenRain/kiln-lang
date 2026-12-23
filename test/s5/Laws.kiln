@@ -1,0 +1,41 @@
+-- All capacities embed in these bounds. A graph stores the actual worker count.
+def G : Type := Graph 8 8
+def R : Type := Run 8 8
+def Key : Type := Fin 8
+def Keys : Type := RuleSet 8
+def Tick : Type := Fin 16
+def Cut : Type := Fin 17
+def Partition : Type := Prod Keys Keys
+def whole : Partition -> Keys := fun (p : Partition) => append (first p) (second p)
+-- B1. The producer set is a subset of the strict lower rank set.
+def lower : G -> Key -> Keys := fun (g : G) => fun (k : Key) => whole (rankCut g k)
+law B1 : Path (G -> Key -> Keys) (fun (g : G) => fun (k : Key) => append (dependencies g k) (lower g k)) lower := refl
+-- B2. At every declared output the owner map gives exactly one key.
+def Written : Type := Outlet 8 8
+def owners : Written -> Map Output Key := fun (w : Written) => let f : Prod (Prod Output Key) (Map Output Key) := ownerCut w in put (first (first f)) (second (first f)) (second f)
+def dest : Written -> Output := fun (w : Written) => first (first (ownerCut w))
+law B2 : Path (Written -> Option Key) (fun (w : Written) => get (dest w) (owners w)) (fun (w : Written) => some (second (first (ownerCut w)))) := refl
+-- B3. A read resolves to a source or to an output and its producer.
+def Read : Type := Inlet 8 8
+def Origin : Type := Sum SourceFile (Prod Output Key)
+def origins : Read -> Map Input Origin := fun (r : Read) => let f : Prod (Prod Input Origin) (Map Input Origin) := originCut r in put (first (first f)) (second (first f)) (second f)
+law B3 : Path (Read -> Option Origin) (fun (r : Read) => get (first (first (originCut r))) (origins r)) (fun (r : Read) => some (second (first (originCut r)))) := refl
+-- B4. Every producer has finished at the start in question.
+def Start : Type := Launch 8 8
+def needed : Start -> Keys := fun (s : Start) => dependencies (graphOf (runOf s)) (keyOf s)
+def finished : Start -> Keys := fun (s : Start) => whole (finishCut s)
+law B4 : Path (Start -> Keys) (fun (s : Start) => append (needed s) (finished s)) finished := refl
+-- B5. Active slots are in the worker pool at every event boundary.
+def workers : R -> Cut -> Keys := fun (s : R) => fun (t : Cut) => whole (laneCut s t)
+law B5 : Path (R -> Cut -> Keys) (fun (s : R) => fun (t : Cut) => append (first (laneCut s t)) (workers s t)) workers := refl
+-- B6. The start map has exactly one instant for a launched key.
+def starts : Start -> Map Key Tick := fun (s : Start) => let f : Prod (Prod Key Tick) (Map Key Tick) := startCut s in put (first (first f)) (second (first f)) (second f)
+law B6 : Path (Start -> Option Tick) (fun (s : Start) => get (keyOf s) (starts s)) (fun (s : Start) => some (second (first (startCut s)))) := refl
+-- B7. Pointwise equality of the two complete stores at the same output.
+def End : Type := Delivery 8 8
+def Sources : Type := SourceFile -> Digest
+def A1 : Type := Cmd -> List 16 Digest -> Output -> Digest
+def value : Written -> Sources -> A1 -> Digest := fun (w : Written) => fun (src : Sources) => fun (f : A1) => f (commandOf w) (readValues w src f) (dest w)
+def observeEnd : End -> Sources -> A1 -> Option Digest := fun (s : End) => fun (src : Sources) => fun (f : A1) => let w : Written := site s in get (dest w) (put (dest w) (value w src f) (otherWrites s src f))
+def Comparison : Type := (s : End) -> (t : End) -> Path Written (site s) (site t) -> Sources -> A1 -> Option Digest
+law B7 : Path Comparison (fun (s : End) => fun (t : End) => fun (p : Path Written (site s) (site t)) => observeEnd s) (fun (s : End) => fun (t : End) => fun (p : Path Written (site s) (site t)) => observeEnd t) := line (i : I) => fun (s : End) => fun (t : End) => fun (p : Path Written (site s) (site t)) => fun (src : Sources) => fun (f : A1) => some (value (at p i) src f)

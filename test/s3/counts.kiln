@@ -1,0 +1,14 @@
+def Size : Type := classes (List 65535 Word256)
+law symbolic : Path Type Size (classes (List 65535 (quot (describe Word256)))) := refl
+law product : Path Type (classes (Prod Bool Unit)) (classes (Prod (Fin 2) (Fin 1))) := refl
+law sum : Path Type (digits (classes (Sum Bool (Fin 3)))) (Fin 5) := refl
+law optional : Path Type (digits (classes (Option (Fin 4)))) (Fin 5) := refl
+law pairs : Path Type (digits (classes (Prod (Fin 11) (Fin 13)))) (Fin 143) := refl
+law lists : Path Type (digits (classes (List 2 Bool))) (Fin 7) := refl
+law bytes : Path Type (digits (classes (Bytes 2))) (Fin 65793) := refl
+law word : Path Type (digits (classes Word256)) (Fin 115792089237316195423570985008687907853269984665640564039457584007913129639936) := refl
+law maps : Path Type (digits (classes (Map Bool (Fin 4)))) (Fin 25) := refl
+law noKeys : Path Type (digits (classes (Map (Fin 0) Word256))) (Fin 1) := refl
+law noValues : Path Type (digits (classes (List 65535 (Fin 0)))) (Fin 1) := refl
+law zeroBound : Path Type (digits (classes (List 0 Size))) (Fin 1) := refl
+law oneValue : Path Type (digits (classes (List 65535 Unit))) (Fin 65536) := refl

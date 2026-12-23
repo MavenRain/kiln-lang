@@ -1,0 +1,7 @@
+def Key : Type := Fin 3
+def Q : Type := RuleSet 3
+def a : Q := push add 0 (nilCell Q)
+def b : Q := push add 2 (nilCell Q)
+law left : Path (Prod Bool (Prod Bool Bool)) (pair (member a 0) (pair (member a 1) (member a 2))) (pair true (pair false false)) := refl
+law right : Path (Prod Bool (Prod Bool Bool)) (pair (member b 0) (pair (member b 1) (member b 2))) (pair false (pair false true)) := refl
+law eq : Path Q a b := refl

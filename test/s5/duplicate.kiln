@@ -1,0 +1,3 @@
+import "Model.kiln"
+rule clash : Rule := action (command cc opts (cons (literal "second") nil)) (cons (output x) nil)
+target all : Graph 2 1 := graph 1 (cons a (cons clash nil))

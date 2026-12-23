@@ -1,0 +1,11 @@
+import "Laws.kiln"
+def Busy : Type := Occupant 8 8
+def Lane : Type := Fin 8
+def Places : Type := Map Lane Key
+def Place : Type := Prod Lane Places
+def seats : Busy -> Places := fun (j : Busy) => let f : Prod (Prod Lane Key) Places := workerCut j in put (first (first f)) (second (first f)) (second f)
+def place : Busy -> Place := fun (j : Busy) => pair (first (first (workerCut j))) (seats j)
+def occupantKey : Busy -> Key := fun (j : Busy) => second (first (workerCut j))
+def SamePlace : Type := (a : Busy) -> (b : Busy) -> Path Place (place a) (place b) -> Option Key
+-- The same lane in the same allocation has the same occupant.
+law B5unique : Path SamePlace (fun (a : Busy) => fun (b : Busy) => fun (p : Path Place (place a) (place b)) => some (occupantKey a)) (fun (a : Busy) => fun (b : Busy) => fun (p : Path Place (place a) (place b)) => some (occupantKey b)) := line (i : I) => fun (a : Busy) => fun (b : Busy) => fun (p : Path Place (place a) (place b)) => get (first (at p i)) (second (at p i))

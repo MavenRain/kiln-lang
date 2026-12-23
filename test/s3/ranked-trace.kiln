@@ -1,0 +1,8 @@
+def R : Type := RuleSet 1
+def T : Type := Trace 1 (fun (i : Fin 1) => push add 0 (nilCell R))
+def M : Monoid := monoid 1 0 1 {0}
+def Q : Type := quot (cocell {read : Unit -> T := see {3 -> 0}}) by M
+def w : T := push start 0 (push finish 0 (nilCell T))
+law reached : Path T (observe (unfold Q 0) {read unit}) w := refl
+law rank : Path Bool (select w {false, false, false, true, false}) true := refl
+law count : Path Type (digits (classes T)) (Fin 5) := refl

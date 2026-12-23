@@ -1,0 +1,5 @@
+def M : Monoid := monoid 2 0 16 {0, 1, 1, 0}
+def V : Type := quot (cocell {q : Unit -> Bool := see {0 -> 1, 1 -> 0}}) by M
+def v : V := unfold V 0
+law last : Path Bool (observe v {q unit, q unit, q unit, q unit, q unit, q unit, q unit, q unit, q unit, q unit, q unit, q unit, q unit, q unit, q unit, q unit}) true := refl
+def x : Bool := observe v {q unit, q unit, q unit, q unit, q unit, q unit, q unit, q unit, q unit, q unit, q unit, q unit, q unit, q unit, q unit, q unit, q unit}

@@ -1,0 +1,1 @@
+{"ok":false,"checked":1,"known":0,"reused":0,"obligations":[{"name":"Bake.keeps","kind":"law","ok":null}],"diagnostics":[{"code":"MISSING_INPUT","def":"all","line":1,"col":25,"message":"rule a needs obj/lost.o","hint":"include its producer or read a source"}]}

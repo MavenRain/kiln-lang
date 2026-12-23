@@ -1,0 +1,10 @@
+import Base
+def out : Root := outputRoot "obj"
+def x : Loc out := loc out "a.o"
+def h : Digest := digest "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+tool cc : Tool := program "/tools/cc" h flag
+tool frozen : Tool := program "/tools/cc" h #5c961bd560aacc8f494be12a924c1b15325b277ecb255053d6e9aa0860571cc7
+rule a : Rule := action (command cc (settings x (limits 1 2 3) nil) (cons (literal "C#\"\\#") (cons (writeArg x) nil))) (cons (output x) nil)
+target all : Graph 1 1 := graph 1 (cons a nil)
+def run : Run 1 1 := schedule all "+0-0"
+law keeps : Path (RuleSet 1) (actions all) (push add 0 (nilCell (RuleSet 1))) := refl

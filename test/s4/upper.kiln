@@ -1,0 +1,3 @@
+import "lib/Source.kiln" (identity)
+import #9D859AE9DC0E0B2FC993FD92EAFB68DFBCD2320E3161310D828A3949A05E396B as first
+law equivalent : Path (Bool -> Bool) identity first := refl

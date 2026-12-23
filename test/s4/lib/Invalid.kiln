@@ -1,0 +1,2 @@
+def first : Bool := true
+law fails : Path Bool first false := refl

@@ -1,0 +1,4 @@
+import "Laws.kiln"
+import "points.kiln"
+def Table : Type := Map Output Digest
+law independent : Path (Sources -> A1 -> A1 -> Table) (fun (s : Sources) => fun (f : A1) => fun (g : A1) => finishStore serial s f) (fun (s : Sources) => fun (f : A1) => fun (g : A1) => finishStore parallel s g) := refl

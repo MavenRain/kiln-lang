@@ -1,0 +1,4 @@
+def secret : Bool := true
+def value : Bool := secret
+def identity : Bool -> Bool := fun (x : Bool) => x
+law usable : Path Bool (identity value) value := refl

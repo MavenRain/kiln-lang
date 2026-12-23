@@ -54,20 +54,24 @@ a serial run are the same element.
 
 ### 3.1 Parts
 
-A presentation has a finite signature and a finite monoid.
+A presentation has a finite signature and a finite monoid. See
+[Rule F1](F1.md) for the checked S3 fragment and its limits.
 
-- `cell {c1 : A1 := gen ..., ...}` gives cells. Each cell is an
+- `cell {send : Bool := gen {0, 1}}` gives a cell. Each cell is an
   operation with a finite arity type. The free monad on the signature
   gives trees of cells (histories).
-- `cocell {o1 : A1 -> B1, ...}` gives observations. The cofree comonad
-  gives behaviours that answer the observations.
-- A finite monoid M and an image map from each cell to M.
+- `cocell {read : Unit -> Bool := see {0 -> 0, 1 -> 1}}` gives an
+  observation. The cofree comonad gives behaviours that answer the
+  observations. S3 uses finite states and bounded queries.
+- Give a finite monoid M and an image map from each cell to M.
+  For a cocell give an answer and successor per state and argument.
 
 `quot (cell S) by M` makes two trees equal when their images in M are
 equal. `quot (cocell S) by M` makes two behaviours equal when they give
 the same answers to all observations up to the depth bound of M. A
 quotient is a value of the universe. A function can take a presentation
-and give its quotient.
+and give its quotient. Use `present (cell S) by M` or
+`present (cocell S) by M` for the code p and `quot p` for its type.
 
 ### 3.2 Bidirectional observation
 
@@ -86,7 +90,8 @@ Tw(2) gives better reduction (DECIDE-2).
 
 Each presentation is finite: a finite signature, finite arities and a
 finite monoid. Equality of quotient elements is decidable by images.
-Class counts stay symbolic (`classes Q`) until a request needs digits.
+Class counts stay symbolic (`classes Q`) until a request needs digits
+(`digits (classes Q)`).
 Each capacity (rules, files, bytes, workers) is part of a type.
 
 ### 3.4 Derived types
@@ -94,19 +99,23 @@ Each capacity (rules, files, bytes, workers) is part of a type.
 The prelude derives Unit, Bool, `Fin n`, sums, products, Option,
 `List n A` (at most n elements), `Bytes n`, `Word256` and finite maps
 as presentations. Functions between finite types are kernel Pi terms.
+S3 uses a finite label family and the monoid of writes for these
+presentations. See [the image laws](../test/s3/images.kiln).
 
 ### 3.5 Build values as quotients
 
-- `RuleSet n`: cell `add : Rule`. The monoid is the finite set
+- `RuleSet n` has cell `add`. S3 uses keys in Fin n. S5 supplies
+  the rules. The monoid is the finite set
   semilattice of action keys, which is idempotent and commutative. Thus
   `add r; add r` equals `add r`, and `add r; add s` equals
   `add s; add r`. Both are paths, not passes.
-- `Trace n`: cells `start a` and `finish a`. Two actions are
+- `Trace n inputs` has cells `start` and `finish`. Two actions are
   independent when neither reads an output of the other. The monoid
   observes, for each action, the set of actions that finished before it
-  started, restricted to its declared inputs. Two schedules with the
-  same observations are equal, so "a parallel run equals a serial run"
-  is a path in this type.
+  started, restricted to its declared inputs. A partial history also
+  keeps starts and finishes for composition. Two complete schedules
+  of the same actions with the same observations are equal. A path
+  in this type can show that a parallel run equals a serial run.
 - `Graph n`: rules with derived edges. An edge goes from the producer
   of each input to its reader. The type carries a rank in `Fin n` with
   each edge going up. The checker finds a rank or refuses with `CYCLE`
@@ -131,16 +140,15 @@ as presentations. Functions between finite types are kernel Pi terms.
 
 ## 5. Build domain (R5, R8)
 
-The grammar below is a sketch. S1 and S5 fix the syntax.
+Use the [S5 build guide](BUILD.md) for the checked syntax, bounds,
+assumptions and primary sources. Use the [S6 file guide](RUN.md)
+for the effect labels, command forms, keys, journal and queries.
+The following target uses the
+[diamond rules](../test/s5/Model.kiln).
 
 ```text
-import "std/c.kiln" (cc, Obj)
-
-def src : Root := root "src"
-def out : Root := root "build"
-rule lex : Obj out := cc.compile (in src "lex.c") (out "lex.o")
-rule app : Out out := cc.link (list lex) (out "app")
-target all := app
+import "Model.kiln"
+target all : Graph 4 2 := graph 2 (cons a (cons b (cons c (cons d nil))))
 ```
 
 ### 5.1 Locations and digests
@@ -156,6 +164,11 @@ target all := app
   exactly one producer. Scratch space is private to one action.
 
 ### 5.2 Typed filesystem
+
+The effect signatures below are a sketch. S5 uses `digest hex` for
+a value. S6 uses `fileDigest r l` and a streamed byte limit. Each
+operation takes a checked rule r for its access list. See the
+[exact result types](RUN.md#one-bounded-effect).
 
 Effects are terms of `Act`, the build monad (a cell monad). Each
 operation has a cap and a sum result.
@@ -208,7 +221,7 @@ is a subset of the declared superset.
 - The action cache maps a key to output digests and an outcome. The
   content store maps a digest to a blob. Both live under `.kiln/` in
   the output root and change only by atomic steps.
-- For a target, the runner visits the needed rules in rank order. A
+- For a target, the runner takes the lowest ready rank. A
   hit restores the outputs from the store when they are absent or have
   another digest. A miss runs the action.
 - Early cutoff: when a rerun gives the same output digests, the keys
@@ -222,8 +235,10 @@ is a subset of the declared superset.
 
 - The ready set holds rules whose upstream rules succeeded. The runner
   starts at most k of them, where k is at most the worker cap of the
-  type. Order: lowest rank, then key. The order is a function of the
-  graph and the keys only.
+  type. Use the lowest rank, then the first slot of the key. This
+  priority depends on the graph and keys only. Completions affect
+  which actions are ready. Independent processes can finish in
+  different orders. A hit can finish without a process.
 - Deduplication: two needed rules with the same key run once. The
   second gets its outputs from the store.
 - Failure: a failed rule blocks its downstream. Mode `stop` (the
@@ -231,8 +246,9 @@ is a subset of the declared superset.
   `keep-going` runs each independent rule.
 - Interrupt: stop starting, signal the children with a grace period,
   remove temporary files, keep the store consistent.
-- Memory: the runner state is fixed arrays sized by the rule cap. The
-  checker prints the bound.
+- Size the fixed state by the rule cap and the lane array by the
+  checked k. The checker prints the bound. See [the S7 contract](WORKERS.md)
+  for events, ownership, commit, grace, recovery and memory.
 
 ### 5.7 Dry run and explanation
 
@@ -295,6 +311,13 @@ to B16). The plan cites "Build systems a la carte" (Mokhov, Mitchell
 and Peyton Jones, 2018) for correctness and minimality. S5 starts with a
 check of that source.
 
+The [file law table](RUN.md#laws-and-evidence) records the scope of
+the paths and the file checks. Keep the statements above. A hit on
+an older key refutes the consecutive-key reading of B12. Stopping
+before a second known miss refutes the lower inclusion of B13 on
+arbitrary prefixes. These two issues need owner decisions. A1
+alone also cannot supply repeatability for B7.
+
 ## 7. Compilation targets (R2, R9)
 
 The host is `langc`, C99 built by TinyCC with `-Wall -Werror`.
@@ -346,15 +369,36 @@ Chosen by the owner on 2026-12-21:
   extension (Goldilocks by default, DECIDE-6), LogUp for memory and
   lookups, FRI with zero-knowledge masking (WHIR or STIR only after a
   measurement), Merkle commitments and a Fiat-Shamir transcript on
-  SHA3-256. Security rests on hash functions in the quantum random
-  oracle model through the BCS transform. There is no lattice, pairing
-  or discrete-log assumption.
+  SHA3-256. The goal needs a BCS argument in the quantum random
+  oracle model. There is no lattice, pairing or discrete-log
+  assumption.
+- [S8](PROOF.md) checks only the polynomial component. Use the
+  quadratic extension with u^2 = 7. Blind the base polynomial on
+  its subgroup and mask the batch with an independent extension
+  polynomial. The verifier checks an expected root, the claimed
+  value at 1 and sampled folds. See [the source review](PROOF-SOURCES.md)
+  for the exact transform assumptions. The oracle argument does
+  not cover the complete transcript. The 128-bit target is open.
+  See [S9](AIR.md) for a different protocol over the same field.
+- S9 checks a complete successful traversal with at most 2048 rows,
+  eight distinct sources and eight eligible cache entries. The
+  verifier derives the layout and multiplicities. It authenticates
+  main and shifted rows and checks the quotient and fold equations.
+  A checked `prove` declaration supplies a circuit. The host must
+  supply the witness and an independently selected statement.
+  Use a separate main root for verification. The host checks the
+  actual starts, files, repeats, eligible inventory and publication.
+  See [the assumptions](AIR-SOURCES.md) and [test cases](AIR-TESTS.md).
 - Hidden: file contents, arguments marked secret and cache contents.
-  Shown: the plan hash, commitments, counts and the shape of the
-  outcome table. The trace shape depends on the plan only (an S9
-  check).
+  The S9 profile treats all literal arguments and environment values
+  as secret. It shows their lengths, the plan with holes, public
+  commitments, tool digests, k, mode, force and repeat flags,
+  counts, decisions and discovery masks. It does not transmit the
+  private visit word. The dimensions depend on the plan. The
+  [work comparison](AIR-TESTS.md) also fixes the public options
+  and outcome table. The full hiding argument is open.
 - File digests are witness values in the statement by default. A mode
-  proves SHA3 of files up to a cap inside the AIR.
+  proves SHA3-256 of files up to 135 bytes each inside the S9 AIR.
 - A hit refers to the proof that made its cache entry. S12 measures
   recursive aggregation against one session proof per run with links by
   commitment.
@@ -378,6 +422,9 @@ Rule and typed rules for C and archives.
 
 ## 10. Codebase store and updates (R11, R12)
 
+[The S4 guide](STORE.md) gives the checked fragment, hash bytes,
+query rows, limits and rules for reuse and rollback.
+
 - One portable file: a SQLite database `kiln.db`. Tables: definitions
   (hash, canonical typed term, type hash, dependencies), names (name,
   module, hash), history, obligations (tests, contracts, laws) and
@@ -391,8 +438,9 @@ Rule and typed rules for C and archives.
   text.
 - An update is one transaction. Parse, resolve, then check only the
   definitions with a new hash. A known hash reuses its stored typing. A
-  changed body with an unchanged type keeps the typing of its callers.
-  Compute the affected set by reverse dependencies, run each affected
+  changed body with an unchanged type keeps a caller's typing if
+  that typing depends only on the type. Check a conversion again if
+  it used the value. Compute the set by reverse dependencies. Run each affected
   test, contract and law, then commit all tables or roll back all. The
   JSON result lists each obligation.
 - `contract NAME : TYPE := TERM` states a precondition and a
@@ -456,7 +504,7 @@ The defaults apply until the owner answers.
 | DECIDE-7 | WASI build path | C99 output and a pinned external WASI toolchain first. An own wasm emitter later. |
 | DECIDE-8 | Remote execution transport | Own HTTP/2 and protobuf code in C99. TLS from a local terminator. |
 | DECIDE-9 | Solo5 gate | A Linux machine for the gate. `--sim` locally. Cache and coordinator role only. |
-| DECIDE-10 | Export policy | Refuse what an export cannot express. |
+| DECIDE-10 | Export policy | ANSWERED: refuse what an export cannot express. The owner chose this on 2026-12-21 (section 7) and confirmed it on 2026-12-23. |
 | DECIDE-11 | Determinism | Declared for each tool, with an optional second run. |
 | DECIDE-12 | Failure caching | Do not cache failures. |
 | DECIDE-13 | Payment rail, prices, AgentFund | No default. Owner go needed. |

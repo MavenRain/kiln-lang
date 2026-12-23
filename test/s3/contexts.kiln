@@ -1,0 +1,14 @@
+def M : Monoid := monoid 3 0 2 {0, 1, 2, 1, 1, 1, 2, 2, 2}
+def A : Type := carrier M
+def C : Type := carrier (Tw M)
+def left : C := pair 1 0
+def right : C := pair 0 2
+law action : Path (Prod A A) (pair (act M left 2) (act M right 1)) (pair 1 1) := refl
+law both : Path (Prod A A) (pair (act M left 0) (act M right 0)) (pair 1 2) := refl
+def inner : C := pair 1 1
+def outer : C := pair 2 2
+law order : Path (Prod C C) (pair (times (Tw M) outer inner) (times (Tw M) inner outer)) (pair (pair 2 1) (pair 1 2)) := refl
+law composed : Path (C -> C -> A -> A) (fun (p : C) => fun (q : C) => fun (x : A) => act M (times (Tw M) q p) x) (fun (p : C) => fun (q : C) => fun (x : A) => act M q (act M p x)) := refl
+law units : Path (C -> Prod C C) (fun (p : C) => pair (times (Tw M) (oneOf (Tw M)) p) (times (Tw M) p (oneOf (Tw M)))) (fun (p : C) => pair p p) := refl
+law assoc : Path (C -> C -> C -> C) (fun (p : C) => fun (q : C) => fun (r : C) => times (Tw M) p (times (Tw M) q r)) (fun (p : C) => fun (q : C) => fun (r : C) => times (Tw M) (times (Tw M) p q) r) := refl
+law contexts : Path Type (digits (classes C)) (Fin 9) := refl

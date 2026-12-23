@@ -1,0 +1,4 @@
+import "Model.kiln"
+target all : Graph 8 8 := graph 1 (cons a nil)
+def r : Run 8 8 := schedule all "+0-0"
+def p : Launch 8 8 := launch r 1

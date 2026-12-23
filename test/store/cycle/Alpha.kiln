@@ -1,0 +1,2 @@
+import Beta
+def seed : Bool := Beta.child

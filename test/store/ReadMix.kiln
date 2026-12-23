@@ -1,0 +1,2 @@
+import Mix
+law slots : Path (Prod Bool Bool) observed (pair false true) := refl

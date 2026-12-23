@@ -1,0 +1,3 @@
+import "lib/Source.kiln" (value)
+def capture : Bool -> Bool := fun (_v0 : Bool) => value
+test check := capture false

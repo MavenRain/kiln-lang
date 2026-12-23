@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":2,"typed":1,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"FACE_OVERLAP","def":"bad","line":2,"col":60,"message":"tubes disagree on an intersection","hint":"check both tubes on the shared face"}]}

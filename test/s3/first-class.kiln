@@ -1,0 +1,11 @@
+def El : Presentation -> Type := fun (p : Presentation) => quot p
+def copy : (p : Presentation) -> El p -> quot p := fun (p : Presentation) => fun (x : El p) => x
+def M : Monoid := monoid 3 0 2 {0, 1, 2, 1, 1, 1, 2, 2, 2}
+def P : Presentation := present (cell {send : Fin 2 := gen {1, 2}}) by M
+def Messages : Type := El P
+def sent : Messages := push send 1 (nilCell Messages)
+law image : Path (carrier M) (fold sent) 2 := refl
+law applyCode : Path Messages (copy P sent) sent := refl
+law roundTrip : Path (Presentation -> Type) (fun (p : Presentation) => El (describe (El p))) El := refl
+law inline : Path Type Messages (quot (cell {send : Fin 2 := gen {1, 2}}) by M) := refl
+law derived : Path (Fin 9) (copy (describe (Fin 9)) 8) 8 := refl

@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":3,"typed":1,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"TEST_FALSE","def":"promised","line":2,"col":29,"message":"test did not give true","hint":"check the Bool expression and its inputs"}]}

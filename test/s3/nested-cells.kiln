@@ -1,0 +1,12 @@
+def M : Monoid := monoid 4 0 2 {0, 1, 2, 3, 1, 2, 3, 0, 2, 3, 0, 1, 3, 0, 1, 2}
+def A : Type := quot (cell {tick : Unit := gen {2}}) by M
+def a : A := push tick unit (nilCell A)
+def V : Type := quot (cocell {read : Unit -> Bool := see {0 -> 0, 0 -> 1, 0 -> 2, 1 -> 3}}) by M
+def v : V := unfold V 3
+def W : Type := quot (cell {put : Prod A V := gen {0, 1, 2, 3}}) by M
+law nested : Path (carrier M) (fold (push put (pair a v) (nilCell W))) 3 := refl
+def C : Type := quot (cocell {pick : A -> V := see {0 -> 0, 1 -> 1, 1 -> 0, 0 -> 0, 0 -> 0, 0 -> 0, 0 -> 0, 0 -> 0}, back : V -> A := see {0 -> 0, 0 -> 0, 0 -> 0, 1 -> 0, 0 -> 0, 0 -> 0, 0 -> 0, 0 -> 0}}) by M
+def c : C := unfold C 0
+law result : Path (Prod V A) (pair (observe c {pick a}) (observe c {pick a, back v})) (pair v a) := refl
+law classesV : Path Bool (select (unfold V 2) {false, true}) false := refl
+law classesA : Path Bool (select a {false, true}) true := refl

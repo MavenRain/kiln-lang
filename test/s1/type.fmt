@@ -1,0 +1,4 @@
+def U : Type 2 := Type 1
+def V : Type 1 := Type
+test arg := (Type) 1
+test nested := g Type 1 (Type 2)

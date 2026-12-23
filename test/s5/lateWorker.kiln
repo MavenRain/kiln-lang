@@ -1,0 +1,2 @@
+import "points.kiln"
+def bad : Occupant 8 8 := occupant (launch parallel 1) 6

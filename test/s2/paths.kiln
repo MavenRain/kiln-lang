@@ -1,0 +1,9 @@
+def P : Type := Path I 0 1
+def rise : P := line (i : I) => i
+law witness : P := rise
+def stay : Path I 0 0 := refl
+def point : (p : P) -> I -> I := fun (p : P) => fun (i : I) => at p i
+law compute : Path (I -> I) (point witness) (fun (i : I) => i) := refl
+law atZero : Path (P -> I) (fun (p : P) => at p 0) (fun (p : P) => 0) := refl
+law atOne : Path (P -> I) (fun (p : P) => at p 1) (fun (p : P) => 1) := refl
+law pathEta : Path (P -> P) (fun (q : P) => line (i : I) => at q i) (fun (p : P) => p) := refl

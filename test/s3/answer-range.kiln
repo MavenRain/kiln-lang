@@ -1,0 +1,2 @@
+def M : Monoid := monoid 2 0 1 {0, 1, 1, 0}
+def x : Type := quot (cocell {k : Unit -> Bool := see {2 -> 0, 0 -> 1}}) by M

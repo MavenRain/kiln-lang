@@ -1,0 +1,1 @@
+def clip : I -> I := fun (i : I) => join 0 (meet i 1)

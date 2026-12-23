@@ -1,0 +1,15 @@
+def M : Presentation -> Monoid := fun (p : Presentation) => monoidOf p
+def Size : Presentation -> Type := fun (p : Presentation) => classes (quot p)
+def P : Presentation := describe (Prod Bool Unit)
+def W : Monoid := M P
+def A : Type := carrier W
+def x : quot P := pair true unit
+def y : quot P := pair false unit
+law carrierType : Path Type A (Option (quot P)) := refl
+law count : Path Type (digits (Size P)) (Fin 2) := refl
+law images : Path (Prod A (Prod A A)) (pair (oneOf W) (pair (fold x) (fold y))) (pair none (pair (some x) (some y))) := refl
+law overwrite : Path (Prod A A) (pair (times W (fold x) (fold y)) (times W (fold y) (fold x))) (pair (some y) (some x)) := refl
+law actions : Path (Prod A A) (pair (act W (pair (fold y) none) (fold x)) (act W (pair none (fold y)) (fold x))) (pair (some x) (some y)) := refl
+law unitLaws : Path (A -> Prod A A) (fun (a : A) => pair (times W (oneOf W) a) (times W a (oneOf W))) (fun (a : A) => pair a a) := refl
+law associative : Path (A -> A -> A -> A) (fun (a : A) => fun (b : A) => fun (c : A) => times W (times W a b) c) (fun (a : A) => fun (b : A) => fun (c : A) => times W a (times W b c)) := refl
+law empty : Path Type (digits (classes (carrier (M (describe (Fin 0)))))) (Fin 1) := refl

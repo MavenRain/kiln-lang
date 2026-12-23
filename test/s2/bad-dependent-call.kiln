@@ -1,0 +1,2 @@
+def choose : (A : Type) -> A -> A := fun (A : Type) => fun (x : A) => x
+def bad : I := choose I Type

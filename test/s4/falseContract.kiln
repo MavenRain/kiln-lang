@@ -1,0 +1,3 @@
+def value : Bool := false
+contract promised : Bool := value
+test later := true

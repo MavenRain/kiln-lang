@@ -1,0 +1,1 @@
+rule lex : Obj out := compile

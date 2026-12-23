@@ -1,0 +1,6 @@
+def ready : Bool := true
+test enabled := ready
+contract run : Bool := select ready {false, true}
+contract agrees : Path (Prod Bool Bool) (pair ready enabled) (pair true true) := refl
+law answer : Path Bool run true := refl
+def proof : Path Bool run true := answer

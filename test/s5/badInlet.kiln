@@ -1,0 +1,3 @@
+import "Model.kiln"
+target all : Graph 8 8 := graph 1 (cons a nil)
+def p : Inlet 8 8 := inlet all text

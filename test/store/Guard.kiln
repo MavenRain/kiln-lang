@@ -1,0 +1,2 @@
+import Use
+law preserved : Path Bool wrap false := refl

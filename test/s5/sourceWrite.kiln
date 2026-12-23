@@ -1,0 +1,2 @@
+import "Model.kiln"
+def bad : Arg := writeArg seed

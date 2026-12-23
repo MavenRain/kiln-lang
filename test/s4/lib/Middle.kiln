@@ -1,0 +1,2 @@
+import "./Source.kiln" (value, identity)
+def answer : Bool := identity value

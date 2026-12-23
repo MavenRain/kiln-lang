@@ -1,0 +1,5 @@
+def flag : Bool := true
+test start := flag
+contract contractId : Bool := start
+law proof : Path Bool flag true := refl
+test tail := contractId

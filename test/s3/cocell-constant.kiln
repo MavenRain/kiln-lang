@@ -1,0 +1,6 @@
+def M : Monoid := monoid 2 0 3 {0, 1, 1, 0}
+def A : Type := carrier M
+def Q : Type := quot (cocell {read : Bool -> Bool := see {0 -> 1, 1 -> 1, 0 -> 0, 1 -> 0}}) by M
+law one : Path (A -> Q) (fun (i : A) => unfold Q i) (fun (i : A) => unfold Q 1) := refl
+law same : Path (Q -> Bool) (fun (v : Q) => observe v {read false, read true}) (fun (v : Q) => true) := refl
+law size : Path Type (digits (classes Q)) (Fin 1) := refl

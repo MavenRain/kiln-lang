@@ -1,0 +1,2 @@
+import "lib/Middle.kiln"
+test hidden := value

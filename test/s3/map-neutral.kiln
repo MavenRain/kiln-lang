@@ -1,0 +1,3 @@
+def D : Type := Map Bool Unit
+def read : Bool -> Bool -> Option Unit := fun (i : Bool) => fun (j : Bool) => get i (put j unit (put false unit blank))
+law different : Path (Prod (Option Unit) (Option Unit)) (pair (read true false) (read true true)) (pair none (some unit)) := refl

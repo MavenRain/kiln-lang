@@ -1,0 +1,3 @@
+import "lib/Shadow.kiln" (result)
+test local := true
+law names : Path (Prod Bool Bool) (pair local result) (pair true false) := refl

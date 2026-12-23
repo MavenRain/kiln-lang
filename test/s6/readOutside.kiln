@@ -1,0 +1,6 @@
+import "../s5/Model.kiln"
+def T : Type := Act (Capped FsErr (Bytes 4))
+law kept : Path Rule a a := refl
+test checked := true
+def bad : T := read a text 4
+test later := true

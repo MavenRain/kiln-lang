@@ -1,0 +1,1 @@
+law bad : Path ((I -> I) -> I) (fun (f : I -> I) => f 0) (fun (f : I -> I) => f 1) := refl

@@ -1,0 +1,1 @@
+rule a : Rule := action (command (program "/tools/cc" (digest "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef") true) (settings (loc (outputRoot "obj") "work") (limits 1 2 3) nil) (cons (readArg (loc (outputRoot "obj") "lost.o")) nil)) (cons (output (loc (outputRoot "obj") "a.o")) nil)

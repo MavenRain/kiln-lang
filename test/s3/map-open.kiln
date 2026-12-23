@@ -1,0 +1,4 @@
+def D : Type := Map Bool Bool
+def f : Bool -> Option Bool := fun (k : Bool) => get true (put k false (put true true blank))
+law ends : Path (Prod (Option Bool) (Option Bool)) (pair (f true) (f false)) (pair (some false) (some true)) := refl
+law bad : Path (Bool -> Option Bool) f (fun (k : Bool) => some true) := refl

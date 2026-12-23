@@ -1,0 +1,5 @@
+def U : Type := I
+law kept : Path U 1 1 := refl
+def same : Path I 0 0 := refl
+law broken : Path U 0 1 := refl
+law later : Path I 0 0 := refl

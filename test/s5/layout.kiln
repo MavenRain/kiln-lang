@@ -1,0 +1,4 @@
+-- item forms
+tool  cc:Tool:=program "/tools/demo" (digest "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") true
+rule  alias:Rule:= missing
+target all:Graph 02 01:=graph 1(cons alias nil)

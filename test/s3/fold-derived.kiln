@@ -1,0 +1,6 @@
+def Bits : Type := RuleSet 3
+def bits : Bits := push add 1 (nilCell Bits)
+law finiteSet : Path Bits (fold bits) bits := refl
+def xs : List 2 Bool := cons true nil
+law singleWrite : Path (Option (List 2 Bool)) (fold xs) (some xs) := refl
+law indexWrite : Path (Fin 2 -> Option (Fin 2)) (fun (i : Fin 2) => fold i) (fun (i : Fin 2) => some i) := refl

@@ -1,0 +1,7 @@
+def M : Monoid := monoid 3 0 2 {0, 1, 2, 1, 1, 1, 2, 2, 2}
+def Q : Type := quot (cocell {hop : Bool -> Bool := see {0 -> 0, 0 -> 1, 0 -> 0, 0 -> 1, 1 -> 2, 0 -> 1}}) by M
+def a : Q := unfold Q 0
+def b : Q := unfold Q 1
+law count : Path Type (digits (classes Q)) (Fin 2) := refl
+law query : Path (Prod Bool Bool) (pair (observe a {hop false, hop true}) (observe b {hop false, hop true})) (pair false false) := refl
+law eq : Path Q a b := refl

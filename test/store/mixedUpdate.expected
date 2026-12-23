@@ -1,0 +1,1 @@
+{"ok":true,"checked":1,"known":0,"reused":1,"obligations":[{"name":"Mix.keep","kind":"law","ok":true},{"name":"Mix.left","kind":"test","ok":true}],"diagnostics":[]}

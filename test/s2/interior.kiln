@@ -1,0 +1,2 @@
+def P : Type := Path I 0 1
+law bad : Path (P -> P) (fun (p : P) => p) (fun (p : P) => line (j : I) => j) := refl

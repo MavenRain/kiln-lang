@@ -1,0 +1,3 @@
+import "../s5/Model.kiln"
+def T : Type := Act (Capped FsErr (List 255 FileName))
+def bad : T := list a seed 256

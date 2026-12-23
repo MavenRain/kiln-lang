@@ -1,0 +1,1 @@
+law constant:PathP (fun(i:I)=>Fin 02) 1 1 := (refl)

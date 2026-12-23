@@ -1,0 +1,6 @@
+def Bin : Type := I -> I -> I
+def plus : Bin := fun (x : I) => fun (y : I) => join x y
+def combine : Bin -> Bin := fun (f : Bin) => fun (x : I) => fun (y : I) => meet (f x y) (f y x)
+def four : Bin := combine (combine plus)
+law small : Path Bin four plus := refl
+law over : Path Bin (combine (combine four)) plus := refl

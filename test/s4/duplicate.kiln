@@ -1,0 +1,2 @@
+test once := true
+contract once : Bool := true

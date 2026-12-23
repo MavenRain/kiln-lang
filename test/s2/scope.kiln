@@ -1,0 +1,6 @@
+def x : I := 1
+def before : I -> I := fun (y : I) => meet x y
+def hide : I -> I := fun (x : I) => let y : I := x in let x : I := 0 in join y x
+law locals : Path (I -> I) hide before := refl
+law capture : Path (I -> I -> I) (fun (y : I) => (fun (x : I) => fun (y : I) => x) y) (fun (a : I) => fun (b : I) => a) := refl
+law localType : Path I (let T : Type := I in let a : T := 1 in a) x := let w : Path I x x := refl in w

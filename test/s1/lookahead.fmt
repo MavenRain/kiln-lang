@@ -1,0 +1,6 @@
+def first : (x : A) -> B x := f
+-- binder
+-- type
+-- group
+test second := first a
+-- tail

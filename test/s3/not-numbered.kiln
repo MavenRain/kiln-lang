@@ -1,0 +1,2 @@
+def W : Monoid := monoidOf (describe Word256)
+def x : Type := quot (cell {v : Unit := gen {0}}) by W

@@ -1,0 +1,4 @@
+test prior := true
+law first : Path Bool prior true := refl
+law broken : Path I 0 1 := line (i : I) => 0
+test later := true

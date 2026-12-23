@@ -1,0 +1,8 @@
+def M : Monoid := monoid 3 0 2 {0, 1, 2, 1, 1, 1, 2, 2, 2}
+def A : Type := carrier M
+def Q : Type := quot (cell {a : Bool := gen {1, 2}}) by M
+def e : Q := nilCell Q
+law products : Path (Q -> Q -> A) (fun (x : Q) => fun (y : Q) => fold (append x y)) (fun (x : Q) => fun (y : Q) => times M (fold x) (fold y)) := refl
+law units : Path (Q -> Prod Q Q) (fun (x : Q) => pair (append e x) (append x e)) (fun (x : Q) => pair x x) := refl
+law agrees : Path (Bool -> Q) (fun (a : Bool) => push a a e) (fun (b : Bool) => push a b e) := refl
+law algebra : Path (Q -> Q -> Q -> Q) (fun (a : Q) => fun (b : Q) => fun (c : Q) => append (append a b) c) (fun (a : Q) => fun (b : Q) => fun (c : Q) => append a (append b c)) := refl

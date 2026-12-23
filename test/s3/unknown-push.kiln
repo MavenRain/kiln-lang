@@ -1,0 +1,1 @@
+def x : RuleSet 1 := push finish 0 (nilCell (RuleSet 1))

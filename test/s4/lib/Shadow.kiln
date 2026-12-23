@@ -1,0 +1,2 @@
+def true : Bool := false
+def result : Bool := true

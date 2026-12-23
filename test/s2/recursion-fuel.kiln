@@ -1,0 +1,8 @@
+def Endo : Type := I -> I
+def wrap : Endo -> Endo := fun (f : Endo) => fun (i : I) => f i
+def twice : (Endo -> Endo) -> Endo -> Endo := fun (g : Endo -> Endo) => fun (f : Endo) => g (g f)
+def sixteen : Endo -> Endo := twice (twice (twice (twice wrap)))
+def deep : Endo -> Endo := twice (twice (twice (twice sixteen)))
+def id : Endo := fun (i : I) => i
+law small : Path I (sixteen id 1) 1 := refl
+law over : Path I (deep id 0) 0 := refl

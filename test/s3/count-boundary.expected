@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":3,"typed":2,"laws_discharged":1,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"COUNT_LIMIT","def":"x","line":3,"col":17,"message":"class count exceeds the conversion limit","hint":"keep the count symbolic or reduce the capacity"}]}

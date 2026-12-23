@@ -1,0 +1,15 @@
+import "../s5/Model.kiln"
+def fill : Arg := literal "012345678901234567890123456789012345678901234567890123456789012"
+def tailArgs : List 11 Arg := cons fill (cons fill (cons fill (cons fill (cons fill (cons fill nil)))))
+rule ga : Rule := action (command cc opts (cons (readArg (loc src "a")) (cons (readArg (loc src "b")) (cons (writeArg (loc out "a")) (cons (writeArg (loc out "b")) (cons fill tailArgs)))))) (cons (output (loc out "a")) (cons (output (loc out "b")) nil))
+rule gb : Rule := action (command cc opts (cons (readArg (loc src "c")) (cons (readArg (loc src "d")) (cons (writeArg (loc out "c")) (cons (writeArg (loc out "d")) (cons (literal "") tailArgs)))))) (cons (output (loc out "c")) (cons (output (loc out "d")) nil))
+rule gc : Rule := action (command cc opts (cons (readArg (loc src "e")) (cons (readArg (loc src "f")) (cons (writeArg (loc out "e")) (cons (writeArg (loc out "f")) (cons (literal "") tailArgs)))))) (cons (output (loc out "e")) (cons (output (loc out "f")) nil))
+rule gd : Rule := action (command cc opts (cons (readArg (loc src "g")) (cons (readArg (loc src "h")) (cons (writeArg (loc out "g")) (cons (literal "") (cons (literal "") tailArgs)))))) (cons (output (loc out "g")) nil)
+target four : Graph 4 2 := graph 2 (cons ga (cons gb (cons gc (cons gd nil))))
+prove exact : Graph 4 2 := four
+law bounded : Path (Prod (Graph 4 2) (RuleSet 4)) (pair exact (actions exact)) (pair four (actions four)) := refl
+test includesLast := member (actions exact) 3
+rule shorter : Rule := action (command cc opts (cons (readArg (loc src "a")) (cons (readArg (loc src "b")) (cons (writeArg (loc out "a")) (cons (writeArg (loc out "b")) (cons (literal "") tailArgs)))))) (cons (output (loc out "a")) (cons (output (loc out "b")) nil))
+rule extra : Rule := action (command cc opts (cons (readArg (loc src "g")) (cons (readArg (loc src "h")) (cons (writeArg (loc out "g")) (cons (writeArg (loc out "h")) (cons (literal "") tailArgs)))))) (cons (output (loc out "g")) (cons (output (loc out "h")) nil))
+prove overflow : Graph 4 2 := graph 2 (cons shorter (cons gb (cons gc (cons extra nil))))
+law after : Path (Graph 4 2) overflow overflow := refl

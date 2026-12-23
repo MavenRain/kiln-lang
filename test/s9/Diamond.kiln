@@ -1,0 +1,7 @@
+import "../s5/Model.kiln"
+target all : Graph 4 2 := graph 2 (cons a (cons b (cons c (cons d nil))))
+prove steps : Graph 4 2 := all
+def visits : Run 4 2 := schedule steps "+0-0+1+2-2-1+3-3"
+def Jobs : Type := RuleSet 4
+law planAndCut : Path (Prod (Graph 4 2) Jobs) (pair steps (before (events visits) 3)) (pair all (push add 1 (push add 2 (nilCell Jobs)))) := refl
+test checked := member (actions steps) 3

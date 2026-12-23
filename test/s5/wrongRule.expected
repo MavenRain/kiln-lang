@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":1,"typed":0,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"BUILD_TYPE","def":"a","line":1,"col":10,"message":"wrong build item type","hint":"give Tool for tool, Rule for rule or Graph for target"}]}

@@ -1,0 +1,20 @@
+import "Model.kiln"
+def f0 : Loc out := loc out "part0"
+def f1 : Loc out := loc out "part1"
+def f2 : Loc out := loc out "part2"
+def f3 : Loc out := loc out "part3"
+def f4 : Loc out := loc out "part4"
+def f5 : Loc out := loc out "part5"
+def f6 : Loc out := loc out "part6"
+def f7 : Loc out := loc out "part7"
+def maxRoot : Root := outputRoot "0123456789abcdef"
+def maxLoc : Loc maxRoot := loc maxRoot "a/b/c/d/e/f/g/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+tool compiler : Tool := program "/a/b/c/d/e/f/g/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" h true
+def config : Settings := settings maxLoc (limits 65535 65535 65535) (cons (binding "E0" "v") (cons (binding "E1" "v") (cons (binding "E2" "v") (cons (binding "E3" "v") (cons (binding "E4" "v") (cons (binding "E5" "v") (cons (binding "E6" "v") (cons (binding "E7" "v") nil))))))))
+def arg : Arg := literal "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+def cmd : Cmd := command compiler config (cons (readArg seed) (cons (readArg seed) (cons (readArg seed) (cons (readArg seed) (cons (readArg seed) (cons (readArg seed) (cons (readArg seed) (cons (readArg seed) (cons (writeArg f0) (cons (writeArg f1) (cons (writeArg f2) (cons (writeArg f3) (cons (writeArg f4) (cons (writeArg f5) (cons (writeArg f6) (cons (writeArg f7) nil))))))))))))))))
+rule produce : Rule := action cmd (cons (output f0) (cons (output f1) (cons (output f2) (cons (output f3) (cons (output f4) (cons (output f5) (cons (output f6) (cons (output f7) nil))))))))
+target all : Graph 1 1 := graph 1 (cons produce nil)
+def run : Run 1 1 := schedule all "+0-0"
+law fields : Path (Prod (Option Arg) (Option Rule)) (pair (fold arg) (fold produce)) (pair (some arg) (some produce)) := refl
+law delivery7 : Path (Outlet 1 1) (site (delivery run f7)) (outlet all f7) := refl

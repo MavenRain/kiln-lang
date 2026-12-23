@@ -1,0 +1,1 @@
+def f : Type -> I := fun (A : Type) => hcomp I 0 {A = 1 => fun (t : I) => t}

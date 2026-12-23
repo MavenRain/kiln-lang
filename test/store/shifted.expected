@@ -1,0 +1,1 @@
+{"ok":false,"checked":2,"known":0,"reused":0,"obligations":[{"name":"RootShift.destination","kind":"law","ok":null}],"diagnostics":[{"code":"OUTPUT_IN_SOURCE","def":"ok","line":1,"col":19,"message":"item ok writes source area/sub/item","hint":"use an output root"}]}

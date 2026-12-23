@@ -1,0 +1,1 @@
+def sample : Prod Bool Bool := pair true false

@@ -1,0 +1,2 @@
+import "Model.kiln"
+target all : Graph 1 1 := graph 1 (cons a (cons b nil))

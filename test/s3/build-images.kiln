@@ -1,0 +1,12 @@
+def R : Type := RuleSet 2
+def Sets : Monoid := monoidOf (describe R)
+def add : Fin 2 -> R := fun (x : Fin 2) => push add x (nilCell R)
+law setFold : Path (R -> R) (fun (r : R) => fold r) (fun (s : R) => s) := refl
+law joinSets : Path (R -> R -> R) (fun (r : R) => fun (s : R) => times Sets r s) (fun (r : R) => fun (s : R) => append s r) := refl
+def T : Type := Trace 2 (fun (i : Fin 2) => select i {nilCell R, add 0})
+def Times : Monoid := monoidOf (describe T)
+def left : T := push finish 0 (oneOf Times)
+def right : T := push start 1 (oneOf Times)
+law use : Path (Prod R R) (pair (before (times Times (fold left) (fold right)) 1) (before (times Times (fold right) (fold left)) 1)) (pair (add 0) (nilCell R)) := refl
+law twist : Path (Prod T T) (times (Tw Times) (pair left left) (pair right right)) (pair (append left right) (append right left)) := refl
+law same : Path Type (carrier Times) T := refl

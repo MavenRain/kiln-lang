@@ -1,0 +1,1 @@
+{"ok":false,"checked":1,"known":0,"reused":1,"obligations":[],"diagnostics":[{"code":"TYPE_MISMATCH","def":"value","line":1,"col":78,"message":"type mismatch","hint":"check the annotation and the argument types"}]}

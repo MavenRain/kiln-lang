@@ -1,0 +1,2 @@
+import "Model.kiln"
+target app : Graph 1 1 := graph 1 (cons (action firstCmd (cons (output x) nil)) nil)

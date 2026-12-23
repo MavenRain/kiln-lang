@@ -1,0 +1,1 @@
+test text:=literals "" "a -- b" "quote \" slash \\ \n\r\t"

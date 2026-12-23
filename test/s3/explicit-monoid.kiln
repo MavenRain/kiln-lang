@@ -1,0 +1,7 @@
+def N : Monoid := monoid 2 1 1 {0, 0, 0, 1}
+def P : Presentation := present (cell {zero : Unit := gen {0}}) by N
+def V : Type := quot (cocell {get : Unit -> Bool := see {0 -> 0, 1 -> 1}}) by N
+law cellM : Path Monoid (monoidOf P) N := refl
+law cocellM : Path Monoid (monoidOf (describe V)) N := refl
+law unitImage : Path (carrier N) (fold (nilCell (quot P))) 1 := refl
+law stepImage : Path (carrier N) (fold (push zero unit (nilCell (quot P)))) 0 := refl

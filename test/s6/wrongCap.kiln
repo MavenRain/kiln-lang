@@ -1,0 +1,3 @@
+import "../s5/Model.kiln"
+def T : Type := Act (Capped FsErr (Bytes 5))
+def bad : T := read a seed 4

@@ -1,0 +1,6 @@
+import "Model.kiln"
+rule back : Rule := action (command cc opts (cons (readArg y) (cons (writeArg x) nil))) (cons (output x) nil)
+law kept : Path Rule back back := refl
+test prefix := true
+target all : Graph 2 1 := graph 1 (cons back (cons b nil))
+test later := true

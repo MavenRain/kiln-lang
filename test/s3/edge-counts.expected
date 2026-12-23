@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":8,"typed":7,"laws_discharged":5,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"PATH_BOUNDARY","def":"byte","line":8,"col":51,"message":"wrong path value at 1","hint":"check the second endpoint"}]}

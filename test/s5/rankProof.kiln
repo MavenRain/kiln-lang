@@ -1,0 +1,13 @@
+import "Model.kiln"
+import "Laws.kiln"
+import "points.kiln"
+import "coherence.kiln" (expected)
+import "Determinacy.kiln"
+-- Recompute each cumulative rank of the diamond from declared data.
+def levels : Sources -> A1 -> Prefix := fun (s : Sources) => fun (f : A1) => let ax : Digest := f firstCmd (cons (s (sourceFile seed)) nil) (output x) in let bottom : Table := put (output x) ax blank in let mid : Table := put (output y) (f (commandOf (outlet all y)) (cons ax (cons (s (sourceFile text)) nil)) (output y)) (put (output z) (f (commandOf (outlet all z)) (cons ax nil) (output z)) bottom) in let top : Table := expected s f in fun (j : Fin 7) => select j {bottom, mid, top, top, top, top, top}
+def respond : Sources -> A1 -> Response := fun (s : Sources) => fun (f : A1) => let xs : Prefix := levels s f in let end : Table := expected s f in fun (j : Stage) => fun (g : G) => fun (a : Sources) => fun (b : A1) => fun (prev : Table) => after xs end j
+def byId : (m : Table) -> Rewrite m m := fun (m : Table) => fun (P : Table -> Type) => fun (u : P m) => u
+def leftData : (s : Sources) -> (f : A1) -> Local serial s f (respond s f) (levels s f) := fun (s : Sources) => fun (f : A1) => let step : Response := respond s f in let xs : Prefix := levels s f in fun (j : Stage) => byId (step j all s f (prior xs j))
+def rightData : (s : Sources) -> (f : A1) -> Local parallel s f (respond s f) (levels s f) := fun (s : Sources) => fun (f : A1) => let step : Response := respond s f in let xs : Prefix := levels s f in fun (j : Stage) => byId (step j all s f (prior xs j))
+def specialize : Stable -> Path (Sources -> A1 -> Table) (fun (s : Sources) => fun (f : A1) => finishStore serial s f) (fun (s : Sources) => fun (f : A1) => finishStore parallel s f) := fun (proof : Stable) => line (i : I) => fun (s : Sources) => fun (f : A1) => at proof i serial parallel refl s f (respond s f) (levels s f) (levels s f) (leftData s f) (rightData s f)
+law viaRanks : Path (Sources -> A1 -> Table) (fun (s : Sources) => fun (f : A1) => finishStore serial s f) (fun (s : Sources) => fun (f : A1) => finishStore parallel s f) := specialize B7stores

@@ -1,0 +1,6 @@
+import "Laws.kiln"
+import "points.kiln"
+import "Determinacy.kiln"
+import "rankProof.kiln"
+def wrong : Prefix := fun (j : Fin 7) => blank
+def bad : Local serial sourceData answer (respond sourceData answer) wrong := fun (j : Stage) => byId (respond sourceData answer j all sourceData answer (prior wrong j))

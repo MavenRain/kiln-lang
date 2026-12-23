@@ -1,0 +1,4 @@
+import "lib/Source.kiln" (value)
+def secret : Bool := false
+test ok := value
+law two : Path (Prod Bool Bool) (pair secret Source.value) (pair false true) := refl

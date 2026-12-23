@@ -1,0 +1,2 @@
+def M : Monoid := monoid 2 0 1 {0, 1, 1, 0}
+def x : Type := quot (cell {k : Fin 65 := gen {0}}) by M

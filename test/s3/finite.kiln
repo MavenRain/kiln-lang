@@ -1,0 +1,9 @@
+def Key : Type := Fin 1024
+def key : Key := 1023
+def ident : Key -> Key := fun (k : Key) => k
+law beta : Path Key (ident key) 1023 := refl
+law precise : Path (Key -> Key) ident (fun (x : Key) => x) := refl
+law dependent : PathP (fun (i : I) => Key) 1023 1023 := line (i : I) => key
+law emptyIndex : Path Type (classes (Fin 0)) (Fin 0) := refl
+law along : Path Key (transport (fun (i : I) => Key) 0 1 key) key := refl
+law stable : Path Key (hcomp Key key {1 = 1 => fun (t : I) => key}) key := refl

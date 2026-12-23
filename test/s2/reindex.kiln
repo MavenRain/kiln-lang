@@ -1,0 +1,7 @@
+def F : I -> Type := fun (j : I) => Path I j 1
+def climb : F 0 := line (k : I) => k
+def T : (t : I) -> F t := fun (t : I) => transport F 0 t climb
+law moveLeft : Path (I -> I -> I) (fun (x : I) => fun (y : I) => at (T x) y) (fun (x : I) => fun (y : I) => join x y) := refl
+law inType : Path Type (F 0) (F 1) := line (i : I) => F i
+law reindex : PathP (fun (i : I) => at inType i) climb refl := line (i : I) => T i
+law bothEnds : Path (I -> I) (fun (i : I) => at (at reindex i) 0) (fun (i : I) => i) := refl

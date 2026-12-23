@@ -1,0 +1,8 @@
+def F : I -> Type := fun (i : I) => Path I 0 i
+def a : F 0 := refl
+def b : F 1 := line (j : I) => j
+law square : PathP F a b := line (i : I) => line (j : I) => meet i j
+def along : (i : I) -> F i := fun (i : I) => at square i
+law inner : Path (I -> I -> I) (fun (i : I) => fun (j : I) => at (along i) j) (fun (i : I) => fun (j : I) => meet j i) := refl
+law constFamily : PathP (fun (i : I) => I) 0 0 := refl
+law inferred : Path I (at (line (i : I) => at (along i) i) 1) 1 := refl

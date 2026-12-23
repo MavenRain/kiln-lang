@@ -1,0 +1,5 @@
+test yes := true
+contract first : Bool := yes
+law before : Path Bool yes first := refl
+test stopped := false
+law later : Path Bool true true := refl

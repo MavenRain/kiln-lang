@@ -1,0 +1,1 @@
+def x : RuleSet 2 := push add 2 (nilCell (RuleSet 2))

@@ -1,0 +1,12 @@
+def Tw2 : Type := Bool -> I
+def ctx : I -> I -> Tw2 := fun (l : I) => fun (r : I) => fun (side : Bool) => select side {l, r}
+def neutral : Tw2 := fun (s : Bool) => 1
+def after : Tw2 -> Tw2 -> Tw2 := fun (q : Tw2) => fun (p : Tw2) => fun (s : Bool) => meet (q s) (p s)
+def action : Tw2 -> I -> I := fun (p : Tw2) => fun (i : I) => meet (meet (p false) i) (p true)
+law coordinates : Path (I -> I -> I -> I) (fun (l : I) => fun (r : I) => fun (i : I) => action (ctx l r) i) (fun (l : I) => fun (r : I) => fun (i : I) => meet l (meet i r)) := refl
+law leftUnit : Path (Tw2 -> Tw2) (after neutral) (fun (p : Tw2) => p) := refl
+law rightUnit : Path (Tw2 -> Tw2) (fun (p : Tw2) => after p neutral) (fun (p : Tw2) => p) := refl
+law associate : Path (Tw2 -> Tw2 -> Tw2 -> Tw2) (fun (p : Tw2) => fun (q : Tw2) => fun (r : Tw2) => after p (after q r)) (fun (p : Tw2) => fun (q : Tw2) => fun (r : Tw2) => after (after p q) r) := refl
+law actionUnit : Path (I -> I) (action neutral) (fun (i : I) => i) := refl
+law actionProduct : Path (Tw2 -> Tw2 -> I -> I) (fun (p : Tw2) => fun (q : Tw2) => action (after q p)) (fun (p : Tw2) => fun (q : Tw2) => fun (i : I) => action q (action p i)) := refl
+law end : Path Tw2 (ctx 0 1) (ctx 1 1) := line (i : I) => ctx i 1

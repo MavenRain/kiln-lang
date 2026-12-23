@@ -1,0 +1,1 @@
+{"ok":false,"checked":1,"known":0,"reused":0,"obligations":[{"name":"Invalid.broken","kind":"contract","ok":false},{"name":"Invalid.pass","kind":"test","ok":true}],"diagnostics":[{"code":"TEST_FALSE","def":"broken","line":3,"col":27,"message":"test did not give true","hint":"check the Bool expression and its inputs"}]}

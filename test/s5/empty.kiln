@@ -1,0 +1,3 @@
+target noneNeeded : Graph 0 1 := graph 1 nil
+def idle : Run 0 1 := schedule noneNeeded ""
+law empty : Path (RuleSet 0) (actions noneNeeded) (nilCell (RuleSet 0)) := refl

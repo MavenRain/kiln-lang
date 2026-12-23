@@ -1,0 +1,3 @@
+import "Mid.kiln"
+test consumer := need
+test independent := true

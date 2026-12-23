@@ -1,0 +1,2 @@
+prove emptyPlan : Graph 0 1 := graph 1 nil
+law noVisits : Path (RuleSet 0) (actions emptyPlan) (nilCell (RuleSet 0)) := refl

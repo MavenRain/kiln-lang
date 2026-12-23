@@ -1,0 +1,1 @@
+{"schema":"kiln-plan-v1","target":"both","capacity":{"rules":2,"workers":1},"workers":1,"slots":[["a",0],["other",0]],"actions":[{"key":0,"rank":0,"tool":"/tools/cc","inputs":["src/seed.c"],"outputs":["obj/a.o"],"needs":[]}],"batches":[[0]]}

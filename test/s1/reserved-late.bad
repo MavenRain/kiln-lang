@@ -1,0 +1,2 @@
+test tooling := targetName
+  rule example := cc

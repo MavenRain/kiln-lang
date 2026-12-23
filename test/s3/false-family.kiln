@@ -1,0 +1,1 @@
+def bad : (p : I -> Presentation) -> quot (p 0) -> quot (p 1) := fun (p : I -> Presentation) => fun (x : quot (p 0)) => x

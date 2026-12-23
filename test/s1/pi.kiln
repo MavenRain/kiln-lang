@@ -1,0 +1,1 @@
+def choose:(x:A)->(y:B x)->C x y:=chooseImpl

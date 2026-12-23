@@ -1,0 +1,5 @@
+test lhs := ((x : A) -> B x) -> (A -> B) -> C
+test arg := (A -> B) (C -> D)
+test path := f (Path Type 0 1) (join 0 1)
+test fn := (fun (x : A) => f x) a b
+test level := Type 2 3

@@ -1,0 +1,2 @@
+def rise : Path I 0 1 := line (i : I) => i
+law value : Path I (at rise 1) 1 := refl

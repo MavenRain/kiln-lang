@@ -1,0 +1,3 @@
+def Bool : Type := Fin 2
+def ready : Bool := 1
+test no := ready

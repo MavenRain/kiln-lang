@@ -1,0 +1,7 @@
+def clip : I -> I := fun (i : I) => join 0 (meet i 1)
+law unit : Path (I -> I) clip (fun (x : I) => x) := refl
+law ends : Path (I -> I) (fun (i : I) => join (meet i 0) (join 1 i)) (fun (j : I) => 1) := refl
+law absorb : Path (I -> I -> I) (fun (i : I) => fun (j : I) => meet i (join j i)) (fun (a : I) => fun (b : I) => a) := refl
+law distribute : Path (I -> I -> I -> I) (fun (a : I) => fun (b : I) => fun (c : I) => meet a (join b c)) (fun (i : I) => fun (j : I) => fun (k : I) => join (meet j i) (meet i k)) := refl
+law neutral : Path ((I -> I) -> I -> I) (fun (f : I -> I) => fun (i : I) => meet (f i) (f (join i i))) (fun (g : I -> I) => fun (j : I) => g j) := refl
+law eta : Path ((I -> I) -> I -> I) (fun (f : I -> I) => fun (i : I) => f i) (fun (g : I -> I) => g) := refl

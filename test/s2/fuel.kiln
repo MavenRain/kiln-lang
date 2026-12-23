@@ -1,0 +1,6 @@
+def twice : (I -> I) -> I -> I := fun (f : I -> I) => fun (x : I) => f (f x)
+def id : I -> I := fun (i : I) => i
+def step : I -> I := twice (twice (twice (twice (twice (twice (twice (twice id)))))))
+law within : Path I (step 0) 0 := refl
+law over : Path I (twice (twice (twice (twice (twice (twice (twice (twice step))))))) 1) 1 := refl
+def after : I := 1

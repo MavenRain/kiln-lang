@@ -1,0 +1,1 @@
+{"ok":false,"diagnostics":[{"code":"STORE_INVALID","def":"","line":0,"col":0,"message":"invalid Kiln database","hint":"use an intact S4 database"}]}

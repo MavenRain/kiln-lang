@@ -1,0 +1,3 @@
+import "Roots.kiln"
+law wrong : PathP Family (fun (a : Root) => fun (b : Root) => fun (p : Path Root a b) => choose a) (fun (a : Root) => fun (b : Root) => fun (p : Path Root a b) => choose b) :=
+line (i : I) => fun (a : Root) => fun (b : Root) => fun (p : Path Root a b) => choose a

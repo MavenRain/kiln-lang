@@ -1,0 +1,1 @@
+def x : Type := Trace 9 (fun (k : Fin 9) => nilCell (RuleSet 9))

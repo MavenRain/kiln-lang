@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":1,"typed":0,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"TRACE_BOUND","def":"x","line":1,"col":23,"message":"trace capacity exceeds 8","hint":"use at most 8 action keys"}]}

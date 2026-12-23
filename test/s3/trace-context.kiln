@@ -1,0 +1,10 @@
+def R : Type := RuleSet 3
+def readA : R := push add 0 (nilCell R)
+def T : Type := Trace 3 (fun (k : Fin 3) => select k {nilCell R, readA, readA})
+def e : T := nilCell T
+def run : Fin 3 -> T -> T := fun (a : Fin 3) => fun (t : T) => push finish a (push start a t)
+law independent : Path (T -> T) (fun (t : T) => run 1 (run 2 t)) (fun (t : T) => run 2 (run 1 t)) := refl
+law shared : Path (Prod R R) (pair (before (run 1 (run 2 (run 0 e))) 1) (before (run 2 (run 1 (run 0 e))) 2)) (pair readA readA) := refl
+law units : Path (T -> Prod T T) (fun (t : T) => pair (append t e) (append e t)) (fun (t : T) => pair t t) := refl
+law assoc : Path (T -> T -> T -> T) (fun (h : T) => fun (j : T) => fun (k : T) => append h (append j k)) (fun (h : T) => fun (j : T) => fun (k : T) => append (append h j) k) := refl
+law context : Path (T -> T -> T) (fun (h : T) => fun (k : T) => append (run 1 (run 2 h)) k) (fun (h : T) => fun (k : T) => append h (append (run 2 (run 1 e)) k)) := refl

@@ -1,0 +1,6 @@
+def P : Presentation := describe (Fin 5)
+def T : Type := quot P
+def named : Path T 3 3 := refl
+law held : Path T 3 3 := named
+law broken : Path T 3 3 := line (i : I) => 2
+law later : Path T 3 3 := refl

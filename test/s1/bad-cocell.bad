@@ -1,0 +1,1 @@
+def X : Type := quot (cocell {bad : A}) by M

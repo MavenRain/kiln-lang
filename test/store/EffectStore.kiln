@@ -1,0 +1,7 @@
+import "../s5/Model.kiln"
+import "../s6/Reuse.kiln"
+rule step : Rule := a
+def T : Type := Act (Capped FsErr Digest)
+def probe : T := fileDigest step seed
+def active : Keys := issue 0 none
+law access : Path T probe (fileDigest step seed) := refl

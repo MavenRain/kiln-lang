@@ -1,0 +1,5 @@
+import "../s5/Model.kiln"
+law prior : Path (Loc out) x x := refl
+test valid := true
+def bad : Arg := packArg x
+law later : Path Arg bad bad := refl

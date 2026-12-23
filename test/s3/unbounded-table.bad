@@ -1,0 +1,1 @@
+def x : Monoid := monoid n 0 1 {}

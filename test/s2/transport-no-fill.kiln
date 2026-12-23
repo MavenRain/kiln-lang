@@ -1,0 +1,2 @@
+def F : I -> Type := fun (i : I) => Path I i 0
+def bad : F 1 := transport F 0 1 refl

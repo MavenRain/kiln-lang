@@ -1,0 +1,1 @@
+def x : List 0 Unit := cons unit nil

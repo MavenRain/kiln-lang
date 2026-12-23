@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":1,"typed":0,"laws_discharged":0,"tests_passed":0,"circuit_rows":0},"diagnostics":[{"code":"CAP_EXCEEDED","def":"n","line":1,"col":19,"message":"invalid command limits","hint":"use 1 to 65535 seconds and 0 to 65535 bytes per stream"}]}

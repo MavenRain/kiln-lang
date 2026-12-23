@@ -1,0 +1,2 @@
+def x : I := 0
+prove plan

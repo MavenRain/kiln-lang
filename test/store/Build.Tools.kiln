@@ -1,0 +1,7 @@
+def M : Monoid := monoid 1 0 1 {0}
+def A : Type := quot (cell {hit : Bool := gen {0, 0}}) by M
+def B : Type := quot (cell {miss : Bool := gen {0, 0}}) by M
+def alias : Type := quot (cell {hit : Bool := gen {0, 0}}) by M
+def lhs : Bool -> Bool -> Bool := fun (a : Bool) => fun (b : Bool) => a
+def rhs : Bool -> Bool -> Bool := fun (a : Bool) => fun (a : Bool) => a
+def local : Bool := let q : Bool := true in q

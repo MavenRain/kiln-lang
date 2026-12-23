@@ -1,0 +1,1 @@
+{"ok":false,"diagnostics":[{"code":"STORE_AMBIGUOUS","def":"","line":0,"col":0,"message":"ambiguous store name","hint":"give the qualified name"}]}

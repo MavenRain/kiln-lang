@@ -1,0 +1,16 @@
+def src : Root := sourceRoot "src"
+def out : Root := outputRoot "obj"
+def seed : Loc src := loc src "seed.c"
+def text : Loc src := loc src "comment.c"
+def x : Loc out := loc out "a.o"
+def y : Loc out := loc out "b.o"
+def z : Loc out := loc out "c.o"
+def bin : Loc out := loc out "app"
+def h : Digest := digest "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+tool cc : Tool := program "/tools/cc" h true
+def opts : Settings := settings (loc out "work") (limits 30 1024 512) (cons (binding "LANG" "C") nil)
+def firstCmd : Cmd := command cc opts (cons (readArg seed) (cons (writeArg x) nil))
+rule a : Rule := action firstCmd (cons (output x) nil)
+rule b : Rule := action (command cc opts (cons (readArg x) (cons (readArg text) (cons (writeArg y) nil)))) (cons (output y) nil)
+rule c : Rule := action (command cc opts (cons (readArg x) (cons (writeArg z) nil))) (cons (output z) nil)
+rule d : Rule := action (command cc opts (cons (readArg y) (cons (readArg z) (cons (writeArg bin) nil)))) (cons (output bin) nil)

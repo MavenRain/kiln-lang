@@ -1,0 +1,1 @@
+def n : Limits := limits 1 65536 1

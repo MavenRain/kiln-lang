@@ -1,0 +1,13 @@
+import "../s5/diamond.kiln"
+def T : Monoid := monoidOf (describe History)
+def Context : Type := carrier (Tw T)
+def visit : Key -> History := fun (i : Key) => push finish i (push start i (oneOf T))
+def afterB : Context := pair (oneOf T) (visit 1)
+def afterC : Context := pair (oneOf T) (visit 2)
+def afterD : Context := pair (oneOf T) (visit 3)
+def aOnly : History := visit 0
+def View : Type := Prod History (Prod Keys Keys)
+def ordered : Context := times (Tw T) afterD (times (Tw T) afterC afterB)
+def reversed : Context := times (Tw T) afterB (times (Tw T) afterC afterD)
+law rightAction : Path View (pair (act T ordered aOnly) (pair (before (act T ordered aOnly) 3) (before (act T reversed aOnly) 3))) (pair (events wide) (pair (needs 3) (nilCell Keys))) := refl
+law product : Path (Context -> Context -> History -> History) (fun (p : Context) => fun (q : Context) => fun (h : History) => act T (times (Tw T) q p) h) (fun (p : Context) => fun (q : Context) => fun (h : History) => act T q (act T p h)) := refl

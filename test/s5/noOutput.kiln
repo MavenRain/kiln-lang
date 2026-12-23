@@ -1,0 +1,2 @@
+import "Model.kiln"
+rule bad : Rule := action firstCmd nil

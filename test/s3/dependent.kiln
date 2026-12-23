@@ -1,0 +1,8 @@
+def V : (I -> Presentation) -> I -> Type := fun (p : I -> Presentation) => fun (i : I) => quot (p i)
+def section : (p : I -> Presentation) -> ((j : I) -> V p j) -> Type := fun (p : I -> Presentation) => fun (f : (i : I) -> V p i) => PathP (V p) (f 0) (f 1)
+def path : (p : I -> Presentation) -> (f : (j : I) -> V p j) -> section p f := fun (p : I -> Presentation) => fun (f : (i : I) -> V p i) => line (i : I) => f i
+law travel : Path ((p : I -> Presentation) -> ((j : I) -> V p j) -> (i : I) -> V p i) (fun (p : I -> Presentation) => fun (f : (i : I) -> V p i) => fun (j : I) => at (path p f) j) (fun (p : I -> Presentation) => fun (f : (i : I) -> V p i) => f) := refl
+def K : I -> Presentation := fun (i : I) => describe (Fin 5)
+def u : (i : I) -> V K i := fun (i : I) => 4
+law atK : PathP (V K) 4 4 := path K u
+law recover : Path (I -> Presentation) (fun (i : I) => describe (V K i)) K := refl

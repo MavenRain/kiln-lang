@@ -1,0 +1,2 @@
+import "Model.kiln"
+def bad : Cmd := command cc opts (cons (literal "x") (cons (literal "x") (cons (literal "x") (cons (literal "x") (cons (literal "x") (cons (literal "x") (cons (literal "x") (cons (literal "x") (cons (literal "x") (cons (literal "x") (cons (literal "x") (cons (literal "x") (cons (literal "x") (cons (literal "x") (cons (literal "x") (cons (literal "x") (cons (literal "x") nil)))))))))))))))))

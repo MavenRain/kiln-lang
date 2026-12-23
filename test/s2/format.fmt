@@ -1,0 +1,5 @@
+-- surface
+def p : Path I 0 1 := line (i : I) => i
+def f : I -> I := fun (i : I) => let j : I := at p i in hcomp I 0 {j = 1 => fun (k : I) => k, j = 0 => fun (k : I) => 0}
+law run : Path (I -> I) f (fun (q : I) => q) := refl
+law keep : Path I (transport (fun (i : I) => I) 0 1 (at p 1)) 1 := refl

@@ -1,0 +1,1 @@
+{"schema":"kiln-check-v1","ok":false,"counts":{"parsed":5,"typed":3,"laws_discharged":1,"tests_passed":1,"circuit_rows":0},"diagnostics":[{"code":"BUILD_POINT","def":"bad","line":4,"col":18,"message":"expected a source","hint":"select a source location"}]}

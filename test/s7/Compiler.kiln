@@ -1,0 +1,16 @@
+def src : Root := sourceRoot "src"
+def out : Root := outputRoot "obj"
+def bundle : Loc src := loc src "units.kp"
+def result : Loc out := loc out "langc"
+def image : Digest := digest "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+tool tcc : Tool := program "/tools/tcc" image true
+def config : Settings := settings (loc out "work") (limits 120 65535 65535) nil
+def compile : Cmd := command tcc config (cons (literal "-std=c99") (cons (literal "-Wall") (cons (literal "-Werror") (cons (literal "-o") (cons (writeArg result) (cons (packArg bundle) (cons (literal "-lsqlite3") nil)))))))
+rule compiler : Rule := action compile (cons (output result) nil)
+target langc : Graph 1 1 := graph 1 (cons compiler nil)
+def inspect : Act (Capped FsErr Digest) := fileDigest compiler bundle
+def siteOf : Outlet 1 1 := outlet langc result
+law imageAndCommand : Path (Prod Cmd (Act (Capped FsErr Digest))) (pair (commandOf siteOf) inspect) (pair compile (fileDigest compiler bundle)) := refl
+def Inputs : Type := (SourceFile -> Digest) -> (Cmd -> List 16 Digest -> Output -> Digest) -> List 16 Digest
+law orderedReads : Path Inputs (fun (s : SourceFile -> Digest) => fun (f : Cmd -> List 16 Digest -> Output -> Digest) => readValues siteOf s f) (fun (s : SourceFile -> Digest) => fun (f : Cmd -> List 16 Digest -> Output -> Digest) => cons (s (sourceFile bundle)) nil) := refl
+test selected := member (actions langc) 0

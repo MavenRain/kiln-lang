@@ -1,0 +1,1 @@
+{"ok":true,"checked":0,"known":37,"reused":0,"obligations":[{"name":"EffectStore.access","kind":"law","ok":true},{"name":"Reuse.B11","kind":"law","ok":true},{"name":"Reuse.B9","kind":"law","ok":true},{"name":"Reuse.miss","kind":"law","ok":true}],"diagnostics":[]}

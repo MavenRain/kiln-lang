@@ -1,0 +1,2 @@
+def value : I := 1
+law broken : Path I value 0 := refl

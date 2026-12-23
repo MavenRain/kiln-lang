@@ -1,0 +1,3 @@
+import "lib/Source.kiln"
+test yes := identity value
+law bound : Path (Prod Bool Bool) (pair Source.secret secret) (pair true true) := refl

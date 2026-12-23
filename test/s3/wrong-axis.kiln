@@ -1,0 +1,3 @@
+def Tw2 : Type := Bool -> I
+def ctx : I -> I -> Tw2 := fun (l : I) => fun (r : I) => fun (s : Bool) => select s {l, r}
+law bad : Path Tw2 (ctx 1 0) (ctx 0 1) := refl

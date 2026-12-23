@@ -1,0 +1,18 @@
+import "Model.kiln"
+def f0 : Loc out := loc out "part0"
+def f1 : Loc out := loc out "part1"
+def f2 : Loc out := loc out "part2"
+def f3 : Loc out := loc out "part3"
+def f4 : Loc out := loc out "part4"
+def f5 : Loc out := loc out "part5"
+def f6 : Loc out := loc out "part6"
+def f7 : Loc out := loc out "part7"
+rule rule0_longNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongName : Rule := action (command cc opts (cons (readArg f7) nil)) (cons (output f0) nil)
+rule rule1_longNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongName : Rule := action (command cc opts (cons (readArg f0) nil)) (cons (output f1) nil)
+rule rule2_longNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongName : Rule := action (command cc opts (cons (readArg f1) nil)) (cons (output f2) nil)
+rule rule3_longNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongName : Rule := action (command cc opts (cons (readArg f2) nil)) (cons (output f3) nil)
+rule rule4_longNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongName : Rule := action (command cc opts (cons (readArg f3) nil)) (cons (output f4) nil)
+rule rule5_longNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongName : Rule := action (command cc opts (cons (readArg f4) nil)) (cons (output f5) nil)
+rule rule6_longNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongName : Rule := action (command cc opts (cons (readArg f5) nil)) (cons (output f6) nil)
+rule rule7_longNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongName : Rule := action (command cc opts (cons (readArg f6) nil)) (cons (output f7) nil)
+target all : Graph 8 8 := graph 8 (cons rule0_longNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongName (cons rule1_longNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongName (cons rule2_longNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongName (cons rule3_longNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongName (cons rule4_longNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongName (cons rule5_longNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongName (cons rule6_longNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongName (cons rule7_longNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongNamelongName nil))))))))
