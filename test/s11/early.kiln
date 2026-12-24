@@ -1,0 +1,12 @@
+def src : Root := sourceRoot "src"
+def out : Root := outputRoot "out"
+def kept : Root := outputRoot ".kiln"
+def files : Loc src := loc src "pkg"
+def list : Loc out := loc out "pkg.txt"
+def copy : Loc kept := loc kept "a.txt"
+def h : Digest := digest "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+tool bundle : Tool := program "/tools/bundle" h true
+def opts : Settings := settings (loc out "work") (limits 10 4096 4096) nil
+rule gather : Rule := action (command bundle opts (cons (packArg files) (cons (writeArg list) nil))) (cons (output list) nil)
+rule save : Rule := action (command bundle opts (cons (readArg list) (cons (writeArg copy) nil))) (cons (output copy) nil)
+target all : Graph 2 1 := graph 1 (cons save (cons gather nil))

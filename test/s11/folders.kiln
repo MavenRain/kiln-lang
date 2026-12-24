@@ -1,0 +1,11 @@
+def src : Root := sourceRoot "src"
+def obj : Root := outputRoot "obj"
+def dep : Root := outputRoot "dep"
+def mainC : Loc src := loc src "a.c"
+def mainO : Loc obj := loc obj "a.o"
+def mainD : Loc dep := loc dep "a.d"
+def h : Digest := digest "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+tool part : Tool := program "/tools/part" h true
+def opts : Settings := settings (loc obj "work") (limits 10 4096 4096) nil
+rule parts : Rule := action (command part opts (cons (readArg mainC) (cons (writeArg mainO) (cons (writeArg mainD) nil)))) (cons (output mainD) (cons (output mainO) nil))
+target all : Graph 1 1 := graph 1 (cons parts nil)

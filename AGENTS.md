@@ -134,7 +134,7 @@ and the current slice of the [plan](docs/PLAN.md) before a change.
 Run `make check TCC=tcc`. Require exit 0, `s0 gate: ok`, `s1 gate: ok`,
 `s2 gate: ok`, `s3 gate: ok`, `s3 matrix: ok`, `s4 gate: ok`,
 `s5 gate: ok`, `s6 gate: ok`, `s7 gate: ok`, `s8 gate: ok`,
-`s9 gate: ok` and `s10 gate: ok`.
+`s9 gate: ok`, `s10 gate: ok` and `s11 gate: ok`.
 Use `make -B check TCC=tcc` for a fresh build.
 Set `S6_WORK` to an existing private test directory
 to keep generated file trees outside the build directory.
@@ -214,9 +214,16 @@ A new file needs a free place first.
 
 Run `s9-check` for all gates through S9. For S10 use `native-test`,
 `encode-test`, `pair-test`, `cli-native` and `worker-native`.
-`s10-check` runs the S9 gate and then these five targets. `make check`
-runs `s10-check`. `s10-sweep` runs `native-runners` and then the full
-sweep of the native plan table. It takes more than 40 minutes, so
+`s10-check` runs the S9 gate and then these five targets. For S11 use
+`export-test` and `compdb-test`. `s11-check` runs `s10-check` and then
+these two targets. `make check` runs `s11-check`. `s11-tools` runs the
+exports in Ninja, GNU Make, make 3.81 and Nix. Give it the absolute path
+of each tool, as [the export guide](docs/EXPORT.md#tests) shows. Some
+hosts lack these tools, so `make check` does not run it. Write an expected
+export by hand from the guide, never from exporter output.
+
+`s10-sweep` runs `native-runners` and then the full sweep of the native
+plan table. It takes more than 40 minutes, so
 `make check` does not run it. Take expected bytes from a hand
 calculation or a separate program, never from the emitter under test.
 Keep proofs, checked programs, model comparisons, native runs, VM runs

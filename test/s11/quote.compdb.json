@@ -1,0 +1,3 @@
+[
+{"directory":".","file":"source/src/a.c","arguments":["bin/tools/show","-c","a b","$HOME","#x",":","%d","it's","say \"hi\"","a\\b","`id`","&",";","source/src/a.c","output/obj/a.o"],"output":"output/obj/a.o"}
+]

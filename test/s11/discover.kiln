@@ -1,0 +1,10 @@
+def src : Root := sourceRoot "src"
+def obj : Root := outputRoot "obj"
+def mainC : Loc src := loc src "a.c"
+def header : Loc src := loc src "a.h"
+def report : Loc obj := loc obj "a.txt"
+def h : Digest := digest "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+tool scan : Tool := program "/tools/scan" h true
+def opts : Settings := settings (loc obj "work") (limits 10 4096 4096) nil
+rule find : Rule := action (command scan opts (cons (readArg mainC) (cons (discoverArg header) (cons (writeArg report) nil)))) (cons (output report) nil)
+target all : Graph 1 1 := graph 1 (cons find nil)

@@ -449,7 +449,7 @@ expected reply from `langc plan` of the same binary.
 
 The make target `s10-check` runs the S9 gate, then `native-test`,
 `encode-test`, `pair-test`, `cli-native` and `worker-native`. Its marker
-is `s10 gate: ok`. `make check` runs `s10-check`.
+is `s10 gate: ok`. `make check` runs it as a part of `s11-check`.
 
 The make target `s10-sweep` runs `native-runners`, then the full sweep of
 the native plan table (test/graphs.c with S10_NATIVE). The first part

@@ -1,0 +1,10 @@
+def src : Root := sourceRoot "src"
+def obj : Root := outputRoot "obj"
+def kept : Root := outputRoot ".Kiln"
+def note : Loc src := loc src "a.txt"
+def copy : Loc kept := loc kept "a.txt"
+def h : Digest := digest "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+tool dup : Tool := program "/tools/copy" h true
+def opts : Settings := settings (loc obj "work") (limits 10 4096 4096) nil
+rule save : Rule := action (command dup opts (cons (readArg note) (cons (writeArg copy) nil))) (cons (output copy) nil)
+target all : Graph 1 1 := graph 1 (cons save nil)

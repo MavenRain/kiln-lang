@@ -1,0 +1,3 @@
+[
+{"directory":".","file":"source/src/a.c","arguments":["bin/usr/bin/cc","-c","source/src/a.c","-o","output/obj/a.o"],"output":"output/obj/a.o"}
+]

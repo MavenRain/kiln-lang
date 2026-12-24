@@ -1,0 +1,13 @@
+{"schema":"kiln-graph-v1",
+"lost":{
+"ninja":["refusal of undeclared writes","content keys","program name in argv[0]","digest check of the tool","time limit","limits of the two streams","a failed action publishes nothing","atomic set of outputs","recovery from the journal"],
+"make":["refusal of undeclared writes","content keys","new run after a changed command","early cutoff by content","at most k actions","program name in argv[0]","digest check of the tool","time limit","limits of the two streams","recovery from the journal"],
+"nix":["refusal of undeclared writes","early cutoff by content","at most k actions","program name in argv[0]","digest check of the tool","time limit","limits of the two streams","recovery from the journal"],
+"graph":["refusal of undeclared writes","content keys","early cutoff by content","stop and keep-going","a failed action publishes nothing","atomic set of outputs","recovery from the journal"],
+"compdb":["declared inputs","declared outputs","refusal of undeclared writes","content keys","new run after a changed command","early cutoff by content","equal actions run one time","at most k actions","stop and keep-going","discovered inputs","clean environment","program name in argv[0]","digest check of the tool","time limit","limits of the two streams","a failed action publishes nothing","atomic set of outputs","recovery from the journal"]},
+"capacity":{"rules":1,"workers":1},"workers":1,
+"slots":["a0"],
+"unlisted":["a0"],
+"actions":[
+{"name":"a0","rank":0,"needs":[],"tool":"/tools/copy","digest":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","deterministic":true,"cwd":{"role":"output","path":"obj/work"},"seconds":10,"stdout_cap":4096,"stderr_cap":4096,"env":[],"args":[{"kind":"read","role":"source","path":"src/a.txt"},{"kind":"write","role":"output","path":".kiln/a.txt"}],"outputs":[{"role":"output","path":".kiln/a.txt"}]}
+]}

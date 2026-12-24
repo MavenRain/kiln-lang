@@ -1,0 +1,2 @@
+import "SplitModel.kiln"
+target all : Graph 3 2 := graph 1 (cons second (cons first nil))

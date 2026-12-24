@@ -321,7 +321,43 @@ s10-check: s9-check native-test encode-test pair-test cli-native worker-native
 s10-sweep: native-runners $(BUILD)/test-tool $(BUILD)/native-graphs
 	$(BUILD)/native-graphs "$(S6_WORK)"
 
-check: s10-check
+# Bytes, replies and refusals of the exports. This test starts only langc.
+# A failed run leaves its folder in S6_WORK.
+$(BUILD)/export-test: test/s11/export.c test/s11/strict.h Makefile | $(BUILD)/.dir
+	$(TCC) $(CFLAGS) -o $@ $<
+
+.PHONY: export-test compdb-test s11-check s11-tools
+export-test: build $(BUILD)/export-test
+	work=$$(mktemp -d "$(abspath $(S6_WORK))/export.XXXXXX") && \
+	    $(BUILD)/export-test "$(abspath $(LANGC))" "$(abspath test/s11)" "$$work" && \
+	    rm -rf "$$work"
+
+# One start of each entry of a compile database. No other tool is necessary.
+compdb-test: build $(BUILD)/real-test
+	work=$$(mktemp -d "$(abspath $(S6_WORK))/compdb.XXXXXX") && \
+	    "$(abspath $(BUILD)/real-test)" "$(abspath $(LANGC))" - - - - "$$work/run" && \
+	    rm -rf "$$work"
+
+s11-check: s10-check export-test compdb-test
+	$(info s11 gate: ok)
+
+# The exports in their real build tools, against the native runner. Not each
+# host has these tools, so the default gate does not run them. Give absolute
+# paths. A `-` leaves a tool out. Each run leaves its folder in S6_WORK.
+S11_NINJA ?= -
+S11_GMAKE ?= -
+S11_MAKE ?= -
+S11_NIX ?= -
+
+$(BUILD)/real-test: test/s11/real.c src/sha3.c src/sha3.h Makefile | $(BUILD)/.dir
+	$(TCC) $(CFLAGS) -o $@ test/s11/real.c src/sha3.c
+
+s11-tools: build $(BUILD)/real-test
+	work=$$(mktemp -d "$(abspath $(S6_WORK))/tools.XXXXXX") && \
+	    "$(abspath $(BUILD)/real-test)" "$(abspath $(LANGC))" "$(S11_NINJA)" "$(S11_GMAKE)" \
+	    "$(S11_MAKE)" "$(S11_NIX)" "$$work/run"
+
+check: s11-check
 
 clean:
 	rm -rf $(BUILD)

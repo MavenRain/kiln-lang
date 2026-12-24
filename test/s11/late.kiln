@@ -1,0 +1,13 @@
+def src : Root := sourceRoot "src"
+def obj : Root := outputRoot "obj"
+def kept : Root := outputRoot ".kiln"
+def mainC : Loc src := loc src "a.c"
+def oneO : Loc obj := loc obj "one.o"
+def copy : Loc kept := loc kept "a.txt"
+def h : Digest := digest "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+tool cc : Tool := program "/usr/bin/cc" h true
+def opts : Settings := settings (loc obj "work") (limits 10 4096 4096) nil
+rule one : Rule := action (command cc opts (cons (readArg mainC) (cons (writeArg oneO) nil))) (cons (output oneO) nil)
+rule same : Rule := action (command cc opts (cons (readArg mainC) (cons (writeArg oneO) nil))) (cons (output oneO) nil)
+rule save : Rule := action (command cc opts (cons (readArg oneO) (cons (writeArg copy) nil))) (cons (output copy) nil)
+target all : Graph 3 1 := graph 1 (cons save (cons one (cons same nil)))

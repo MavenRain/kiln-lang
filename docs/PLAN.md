@@ -224,6 +224,25 @@ A new source file needs a free place first. For S11 begin with a check
 of each export format. Compare the output digests of each export with
 the native runner, and name the platform. Keep S12 in the core plan.
 
+## S11 findings for the next gate
+
+`langc build` writes a checked plan as a Ninja file, a Makefile, a Nix
+expression, a JSON graph or a compile database. The
+[export guide](EXPORT.md) is the contract. `export-test` compares each
+format with files that were written by hand from that contract. It also
+tests the replies, the refusals and the old file after a refusal.
+`compdb-test` starts each entry of a compile database one time.
+
+On 2026-12-23 the exports ran on macOS arm64 in Ninja 1.13.2, GNU Make
+4.4.1, make 3.81 and Nix 2.34.4. The outputs were equal to those of the
+native runner. There is no run on Linux. These runs are not proofs, and
+they do not show that a tool keeps the Kiln laws.
+
+Ninja, Make and Nix refuse packages, discovered inputs and
+nondeterministic tools. Make also refuses an action with two or more
+outputs, and it has no early cutoff. An exported file writes no Kiln
+journal or store entry. Thus S12 has no run record for it.
+
 ## Open decisions
 
 See [DESIGN.md section 13](DESIGN.md#13-open-decisions) for NAME and

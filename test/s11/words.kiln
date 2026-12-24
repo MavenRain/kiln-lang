@@ -1,0 +1,10 @@
+def src : Root := sourceRoot "src"
+def obj : Root := outputRoot "obj"
+def mainC : Loc src := loc src "a.c"
+def mainO : Loc obj := loc obj "a.o"
+def h : Digest := digest "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+tool show : Tool := program "/tools/show" h true
+def opts : Settings := settings (loc obj "work/deep") (limits 10 4096 4096) (cons (binding "EMPTY" "") nil)
+def marks : Cmd := command show opts (cons (literal "") (cons (literal "*") (cons (literal "~") (cons (literal "a|b") (cons (literal "<x>") (cons (literal "(y)") (cons (literal "{z}") (cons (literal "a+b,c@d") (cons (readArg mainC) (cons (writeArg mainO) nil))))))))))
+rule mark : Rule := action marks (cons (output mainO) nil)
+target all : Graph 1 1 := graph 1 (cons mark nil)

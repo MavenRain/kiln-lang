@@ -1,0 +1,24 @@
+# kiln-export-v1 ninja
+# lost: refusal of undeclared writes
+# lost: content keys
+# lost: program name in argv[0]
+# lost: digest check of the tool
+# lost: time limit
+# lost: limits of the two streams
+# lost: a failed action publishes nothing
+# lost: atomic set of outputs
+# lost: recovery from the journal
+ninja_required_version = 1.13
+builddir = .kiln-export
+pool kiln
+  depth = 1
+rule kiln
+  command = $cmd
+  description = $name
+  pool = kiln
+  restat = 1
+build output/dep/a.d output/obj/a.o: kiln source/src/a.c | bin/tools/part
+  name = a0
+  cmd = /bin/rm -rf .kiln-export/a0 && (umask 077 && /bin/mkdir -p .kiln-export/a0/in .kiln-export/a0/out .kiln-export/a0/wd/output/obj/work .kiln-export/a0/in/source/src .kiln-export/a0/out/output/dep .kiln-export/a0/out/output/obj) && /bin/cp source/src/a.c .kiln-export/a0/in/source/src/a.c && /bin/chmod 0400 .kiln-export/a0/in/source/src/a.c && (cd ./.kiln-export/a0/wd/output/obj/work && exec /usr/bin/env -i ../../../../../../bin/tools/part ../../../../in/source/src/a.c ../../../../out/output/obj/a.o ../../../../out/output/dep/a.d </dev/null) && test -f .kiln-export/a0/out/output/dep/a.d && test -f .kiln-export/a0/out/output/obj/a.o && test ! -d output/dep/a.d && test ! -d output/obj/a.o && /bin/mkdir -p output/dep output/obj && if ! /usr/bin/cmp -s .kiln-export/a0/out/output/dep/a.d output/dep/a.d; then /usr/bin/touch -r .kiln-export/a0/in .kiln-export/a0/out/output/dep/a.d && /bin/mv -f .kiln-export/a0/out/output/dep/a.d output/dep/a.d; fi && if ! /usr/bin/cmp -s .kiln-export/a0/out/output/obj/a.o output/obj/a.o; then /usr/bin/touch -r .kiln-export/a0/in .kiln-export/a0/out/output/obj/a.o && /bin/mv -f .kiln-export/a0/out/output/obj/a.o output/obj/a.o; fi
+build all: phony output/dep/a.d output/obj/a.o
+default all

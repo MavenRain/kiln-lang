@@ -1,0 +1,9 @@
+def src : Root := sourceRoot "src"
+def out : Root := outputRoot "out"
+def files : Loc src := loc src "pkg"
+def list : Loc out := loc out "pkg.txt"
+def h : Digest := digest "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+tool bundle : Tool := program "/tools/bundle" h true
+def opts : Settings := settings (loc out "work") (limits 10 4096 4096) nil
+rule gather : Rule := action (command bundle opts (cons (literal "--all") (cons (packArg files) (cons (writeArg list) nil)))) (cons (output list) nil)
+target all : Graph 1 1 := graph 1 (cons gather nil)

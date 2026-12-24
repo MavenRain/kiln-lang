@@ -41,6 +41,16 @@ Native runs exist only on macOS arm64 with TinyCC. There is no
 Linux run. On 2026-12-23 the full gate `s10-check` and the sweep
 `s10-sweep` passed on macOS arm64 with TinyCC. S10 has no release.
 
+**S11 adds exports.** `langc build FILE TARGET -o OUT` with `--ninja`,
+`--make`, `--nix`, `--graph` or `--compdb` writes a checked plan in the
+format of a different tool. It starts no action. The export lists the
+guarantees that the format loses. For `--compdb`, Kiln writes this list
+in a second file, `OUT.graph.json`, replacing any previous graph there.
+If a format cannot express a plan, the
+reply is `EXPORT_UNSUPPORTED` and no file is written. The
+[export guide](docs/EXPORT.md) gives the contract, the refusals and the
+tests. The runs in real tools exist only on macOS arm64.
+
 Store checked Kiln code in one SQLite file. Import a file, a selection,
 a stored module or one pinned hash. Preview the tests, contracts,
 laws and circuits that a change reaches. If a check fails, the database keeps its
@@ -101,12 +111,13 @@ build/langc --root build impact test/s5/diamond.kiln all source/src/comment.c
 build/langc build test/s5/diamond.kiln all -o build/diamond.c --c99
 build/langc build test/s5/diamond.kiln all -o build/diamond-runner
 build/diamond-runner --root build impact source/src/comment.c
+build/langc build test/s5/diamond.kiln all -o build/diamond.json --graph
 ```
 
 Require `s0 gate: ok`, `s1 gate: ok`, `s2 gate: ok`, `s3 gate: ok`,
 `s3 matrix: ok`, `s4 gate: ok`, `s5 gate: ok`, `s6 gate: ok`,
-`s7 gate: ok`, `s8 gate: ok`, `s9 gate: ok` and `s10 gate: ok`. Use an
-existing private directory for DIR. Both file sweeps run thousands of
+`s7 gate: ok`, `s8 gate: ok`, `s9 gate: ok`, `s10 gate: ok` and
+`s11 gate: ok`. Use an existing private directory for DIR. Both file sweeps run thousands of
 child processes. `make check` does not run the S10 sweep. For that
 sweep use `make s10-sweep TCC=tcc S6_WORK=DIR`. It takes more than
 40 minutes.
@@ -319,6 +330,8 @@ S9 accepts replay under the same public input.
 S10 covers the native runner and its C99 source. The S10 checks use a
 macOS arm64 host with TinyCC. Linux x86_64 and Linux aarch64 are
 [not tested](docs/NATIVE.md#9-platforms-and-open-linux-evidence).
+S11 covers the five exports. An export is not a proof that the other tool
+keeps the Kiln laws.
 
 [Tw(2)](test/s3/tw2.kiln) uses the Dedekind interval. Glue,
 univalence, local truncation and the primitive Tw(2) question wait

@@ -1,0 +1,21 @@
+# kiln-export-v1 ninja
+# lost: refusal of undeclared writes
+# lost: content keys
+# lost: program name in argv[0]
+# lost: digest check of the tool
+# lost: time limit
+# lost: limits of the two streams
+# lost: a failed action publishes nothing
+# lost: atomic set of outputs
+# lost: recovery from the journal
+ninja_required_version = 1.13
+builddir = .kiln-export
+pool kiln
+  depth = 1
+rule kiln
+  command = $cmd
+  description = $name
+  pool = kiln
+  restat = 1
+build all: phony
+default all

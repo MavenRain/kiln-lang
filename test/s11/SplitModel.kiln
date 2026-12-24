@@ -1,0 +1,12 @@
+def tree : Root := sourceRoot "src"
+def parts : Root := outputRoot "obj"
+def final : Root := outputRoot "out"
+def unitC : Loc tree := loc tree "a.c"
+def unitO : Loc parts := loc parts "a.o"
+def binary : Loc final := loc final "app"
+def seal : Digest := digest "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+tool driver : Tool := program "/usr/bin/cc" seal true
+def bare : Settings := settings (loc parts "work") (limits 10 4096 2048) nil
+def local : Settings := settings (loc final "link") (limits 30 1024 512) (cons (binding "LC_ALL" "C") nil)
+rule first : Rule := action (command driver bare (cons (literal "-c") (cons (readArg unitC) (cons (literal "-o") (cons (writeArg unitO) nil))))) (cons (output unitO) nil)
+rule second : Rule := action (command driver local (cons (readArg unitO) (cons (literal "-o") (cons (writeArg binary) nil)))) (cons (output binary) nil)

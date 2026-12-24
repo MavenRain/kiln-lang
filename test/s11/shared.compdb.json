@@ -1,0 +1,4 @@
+[
+{"directory":".","file":"output/gen/common.c","arguments":["bin/usr/bin/cc","-c","output/gen/common.c","-o","output/obj/slow.o"],"output":"output/obj/slow.o"},
+{"directory":".","file":"output/gen/common.c","arguments":["bin/usr/bin/cc","-c","-DFAST","output/gen/common.c","-o","output/obj/fast.o"],"output":"output/obj/fast.o"}
+]

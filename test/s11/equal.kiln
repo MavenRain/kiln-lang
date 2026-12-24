@@ -1,0 +1,15 @@
+def src : Root := sourceRoot "src"
+def obj : Root := outputRoot "obj"
+def out : Root := outputRoot "out"
+def mainC : Loc src := loc src "a.c"
+def oneO : Loc obj := loc obj "one.o"
+def twoO : Loc obj := loc obj "two.o"
+def app : Loc out := loc out "app"
+def h : Digest := digest "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+tool cc : Tool := program "/usr/bin/cc" h true
+def opts : Settings := settings (loc obj "work") (limits 10 4096 4096) nil
+rule one : Rule := action (command cc opts (cons (readArg mainC) (cons (writeArg oneO) nil))) (cons (output oneO) nil)
+rule same : Rule := action (command cc opts (cons (readArg mainC) (cons (writeArg oneO) nil))) (cons (output oneO) nil)
+rule two : Rule := action (command cc opts (cons (readArg mainC) (cons (writeArg twoO) nil))) (cons (output twoO) nil)
+rule use : Rule := action (command cc opts (cons (readArg twoO) (cons (writeArg app) nil))) (cons (output app) nil)
+target all : Graph 4 1 := graph 1 (cons use (cons one (cons same (cons two nil))))

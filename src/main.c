@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -157,11 +158,17 @@ static size_t plan_table(const PlanRequest *p, unsigned char *out, size_t cap)
     return w.full ? 0 : w.used;
 }
 
+/* The formats of docs/EXPORT.md. The order is that of its table. */
+typedef enum {
+    EXPORT_NONE, EXPORT_NINJA, EXPORT_MAKE, EXPORT_NIX, EXPORT_GRAPH, EXPORT_COMPDB
+} ExportForm;
+
 /* langc build. Only build_command sets the pointer `native`, so run and
    process keep their parameters. */
 typedef struct {
     const char *out, *compiler;
     int c99;
+    ExportForm form;
     volatile sig_atomic_t *stop;
 } Native;
 
@@ -299,21 +306,30 @@ static int native_sync(int fd)
     return !bad;
 }
 
+static int native_create(const char *path)
+{
+    int fd;
+    do
+        fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    while (fd < 0 && errno == EINTR);
+    return fd;
+}
+
+/* `ok` is the result of the writes. After EINTR the descriptor can be
+   closed already. */
+static int native_finish(int fd, int ok)
+{
+    ok = ok && native_sync(fd);
+    return (!close(fd) || errno == EINTR) && ok;
+}
+
 static int native_source(const char *path, const PlanRequest *p)
 {
     size_t cap = NATIVE_TABLE + strlen(p->target);
     unsigned char *table = malloc(cap);
     size_t n = table ? plan_table(p, table, cap) : 0;
-    int ok = 0, fd = -1;
-    if (n)
-        do
-            fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-        while (fd < 0 && errno == EINTR);
-    if (fd >= 0) {
-        ok = native_unit(fd, table, n) && native_sync(fd);
-        /* After EINTR the descriptor can be closed already. */
-        ok &= !close(fd) || errno == EINTR;
-    }
+    int fd = n ? native_create(path) : -1;
+    int ok = fd >= 0 && native_finish(fd, native_unit(fd, table, n));
     free(table);
     return ok;
 }
@@ -490,17 +506,21 @@ static int native_rename(const char *from, const char *to)
 /* SIGINT is blocked before the last test of the flag and stays blocked
    until the process ends. So a stop gives no reply and no new OUT, or the
    reply is complete. file_end makes the status 130 for a stop. */
+static int native_stopped(void)
+{
+    sigset_t mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGINT);
+    sigprocmask(SIG_BLOCK, &mask, NULL);
+    return *native->stop != 0;
+}
+
 static int native_build(const PlanRequest *p)
 {
     static const char *const code[] = {"", "COMPILER_START", "OUT_WRITE", "COMPILER_EXIT"};
     NativeWork w = {NULL, NULL, NULL, NULL};
     NativeFault fault = native_make(p, &w);
-    sigset_t mask;
-    int stopped;
-    sigemptyset(&mask);
-    sigaddset(&mask, SIGINT);
-    sigprocmask(SIG_BLOCK, &mask, NULL);
-    stopped = *native->stop != 0;
+    int stopped = native_stopped();
     if (!stopped && !fault && !native_rename(w.made, native->out))
         fault = NATIVE_WRITE;
     native_clear(&w);
@@ -512,6 +532,706 @@ static int native_build(const PlanRequest *p)
         printf("{\"schema\":\"kiln-native-v1\",\"target\":\"%s\",\"form\":\"%s\"}\n",
                p->target, native->c99 ? "c99" : "runner");
     return fault != NATIVE_OK;
+}
+
+/* Exports (docs/EXPORT.md). An export reads the checked plan only: it starts
+   no action and no tool. */
+enum { EXPORT_BYTES = 262144 }; /* more than a full graph in each format */
+
+static const char *const export_name[] = {"", "ninja", "make", "nix", "graph", "compdb"};
+
+#define IN(form) (1u << EXPORT_##form)
+#define LOST_RUN (IN(NINJA) | IN(MAKE) | IN(NIX) | IN(COMPDB))
+
+/* One row for each guarantee that a format loses, in the order of the table. */
+static const struct { const char *text; unsigned lost; } export_lost[] = {
+    {"declared inputs", IN(COMPDB)},
+    {"declared outputs", IN(COMPDB)},
+    {"refusal of undeclared writes", LOST_RUN | IN(GRAPH)},
+    {"content keys", IN(NINJA) | IN(MAKE) | IN(GRAPH) | IN(COMPDB)},
+    {"new run after a changed command", IN(MAKE) | IN(COMPDB)},
+    {"early cutoff by content", IN(MAKE) | IN(NIX) | IN(GRAPH) | IN(COMPDB)},
+    {"equal actions run one time", IN(COMPDB)},
+    {"at most k actions", IN(MAKE) | IN(NIX) | IN(COMPDB)},
+    {"stop and keep-going", IN(GRAPH) | IN(COMPDB)},
+    {"discovered inputs", IN(COMPDB)},
+    {"clean environment", IN(COMPDB)},
+    {"program name in argv[0]", LOST_RUN},
+    {"digest check of the tool", LOST_RUN},
+    {"time limit", LOST_RUN},
+    {"limits of the two streams", LOST_RUN},
+    {"a failed action publishes nothing", IN(NINJA) | IN(GRAPH) | IN(COMPDB)},
+    {"atomic set of outputs", IN(NINJA) | IN(GRAPH) | IN(COMPDB)},
+    {"recovery from the journal", LOST_RUN | IN(GRAPH)}
+};
+
+/* The actions in rank order, then in slot order. Action aN is slot[N]. */
+typedef struct { unsigned count, slot[BUILD_SLOTS], place[BUILD_SLOTS]; } ExportOrder;
+
+static void export_order(const BuildGraph *g, ExportOrder *o)
+{
+    unsigned rank, i;
+    o->count = 0;
+    for (rank = 0; rank <= BUILD_SLOTS; ++rank)
+        for (i = 0; i < g->count; ++i)
+            if (g->keys & (1u << i) && g->rank[i] == rank) {
+                o->place[i] = o->count;
+                o->slot[o->count++] = i;
+            }
+}
+
+static void export_put(TableWriter *w, const char *text)
+{
+    table_bytes(w, text, strlen(text));
+}
+
+static void export_number(TableWriter *w, const char *name, unsigned long value)
+{
+    char text[64];
+    snprintf(text, sizeof(text), "\"%s\":%lu", name, value);
+    export_put(w, text);
+}
+
+/* The checker accepts only printable ASCII in a text. */
+static void export_string(TableWriter *w, const char *text)
+{
+    export_put(w, "\"");
+    for (; *text; ++text) {
+        if (*text == '"' || *text == '\\')
+            export_put(w, "\\");
+        table_bytes(w, text, 1);
+    }
+    export_put(w, "\"");
+}
+
+static void export_action(TableWriter *w, unsigned n, unsigned place)
+{
+    char text[16];
+    snprintf(text, sizeof(text), "%s\"a%u\"", n ? "," : "", place);
+    export_put(w, text);
+}
+
+static void export_place(TableWriter *w, const Location *loc)
+{
+    export_put(w, loc->source ? "\"role\":\"source\",\"path\":" : "\"role\":\"output\",\"path\":");
+    export_string(w, loc->path);
+    export_put(w, "}");
+}
+
+/* A path in the build tree. A Kiln path has no character that JSON escapes. */
+static void export_path(TableWriter *w, const Location *loc)
+{
+    export_put(w, loc->source ? "\"source/" : "\"output/");
+    export_put(w, loc->path);
+    export_put(w, "\"");
+}
+
+/* Give the argument that is the C source of a compile action, or argc. */
+static unsigned export_source(const BuildCmd *c)
+{
+    unsigned i, flag = 0, reads = 0, at = c->argc;
+    for (i = 0; i < c->argc; ++i) {
+        const BuildArg *a = &c->args[i];
+        size_t n = strlen(a->loc.path);
+        flag |= a->kind == ARG_LITERAL && !strcmp(a->loc.path, "-c");
+        if (a->kind == ARG_READ && n > 2 && !strcmp(a->loc.path + n - 2, ".c")) {
+            ++reads;
+            at = i;
+        }
+    }
+    return flag && reads == 1 ? at : c->argc;
+}
+
+static void export_arg(TableWriter *w, const BuildArg *a)
+{
+    static const char *const kind[] = {"literal", "read", "write", "discover", "pack"};
+    export_put(w, "{\"kind\":\"");
+    export_put(w, kind[a->kind]);
+    export_put(w, "\",");
+    if (a->kind == ARG_LITERAL) {
+        export_put(w, "\"text\":");
+        export_string(w, a->loc.path);
+        export_put(w, "}");
+    } else {
+        export_place(w, &a->loc);
+    }
+}
+
+static void graph_action(TableWriter *w, const BuildGraph *g, const ExportOrder *o, unsigned at)
+{
+    const BuildRule *r = &g->rule[o->slot[at]];
+    const BuildCmd *c = &r->cmd;
+    unsigned i, n = 0;
+    export_put(w, "{\"name\":");
+    export_action(w, 0, at);
+    export_put(w, ",");
+    export_number(w, "rank", g->rank[o->slot[at]]);
+    export_put(w, ",\"needs\":[");
+    for (i = 0; i < o->count; ++i)
+        if (g->needs[o->slot[at]] & (1u << o->slot[i]))
+            export_action(w, n++, i);
+    export_put(w, "],\"tool\":");
+    export_string(w, c->tool.path);
+    export_put(w, ",\"digest\":");
+    export_string(w, c->tool.digest.hex);
+    export_put(w, ",\"deterministic\":");
+    export_put(w, c->tool.deterministic ? "true" : "false");
+    export_put(w, ",\"cwd\":{");
+    export_place(w, &c->cwd);
+    export_put(w, ",");
+    export_number(w, "seconds", c->seconds);
+    export_put(w, ",");
+    export_number(w, "stdout_cap", c->stdout_cap);
+    export_put(w, ",");
+    export_number(w, "stderr_cap", c->stderr_cap);
+    export_put(w, ",\"env\":[");
+    for (i = 0; i < c->envc; ++i) {
+        export_put(w, i ? ",[" : "[");
+        export_string(w, c->env[i].name);
+        export_put(w, ",");
+        export_string(w, c->env[i].value);
+        export_put(w, "]");
+    }
+    export_put(w, "],\"args\":[");
+    for (i = 0; i < c->argc; ++i) {
+        export_put(w, i ? "," : "");
+        export_arg(w, &c->args[i]);
+    }
+    export_put(w, "],\"outputs\":[");
+    for (i = 0; i < r->count; ++i) {
+        export_put(w, i ? ",{" : "{");
+        export_place(w, &r->outputs[i]);
+    }
+    export_put(w, "]}");
+}
+
+static void graph_lost(TableWriter *w, ExportForm form)
+{
+    unsigned i, n = 0;
+    export_put(w, "\"");
+    export_put(w, export_name[form]);
+    export_put(w, "\":[");
+    for (i = 0; i < sizeof(export_lost) / sizeof(*export_lost); ++i)
+        if (export_lost[i].lost & (1u << form)) {
+            export_put(w, n++ ? "," : "");
+            export_string(w, export_lost[i].text);
+        }
+    export_put(w, form == EXPORT_COMPDB ? "]},\n" : "],\n");
+}
+
+static void graph_text(TableWriter *w, const BuildGraph *g, const ExportOrder *o)
+{
+    unsigned i, n = 0;
+    export_put(w, "{\"schema\":\"kiln-graph-v1\",\n\"lost\":{\n");
+    for (i = EXPORT_NINJA; i <= EXPORT_COMPDB; ++i)
+        graph_lost(w, (ExportForm)i);
+    export_put(w, "\"capacity\":{");
+    export_number(w, "rules", g->capacity);
+    export_put(w, ",");
+    export_number(w, "workers", g->worker_cap);
+    export_put(w, "},");
+    export_number(w, "workers", g->workers);
+    export_put(w, ",\n\"slots\":[");
+    for (i = 0; i < g->count; ++i)
+        export_action(w, i, o->place[g->key[i]]);
+    export_put(w, "],\n\"unlisted\":[");
+    for (i = 0; i < o->count; ++i) {
+        const BuildCmd *c = &g->rule[o->slot[i]].cmd;
+        if (export_source(c) == c->argc)
+            export_action(w, n++, i);
+    }
+    export_put(w, "],\n\"actions\":[\n");
+    for (i = 0; i < o->count; ++i) {
+        graph_action(w, g, o, i);
+        export_put(w, i + 1 < o->count ? ",\n" : "\n");
+    }
+    export_put(w, "]}\n");
+}
+
+static void compdb_text(TableWriter *w, const BuildGraph *g, const ExportOrder *o)
+{
+    unsigned i, j, n = 0;
+    export_put(w, "[");
+    for (i = 0; i < o->count; ++i) {
+        const BuildRule *r = &g->rule[o->slot[i]];
+        const BuildCmd *c = &r->cmd;
+        unsigned source = export_source(c);
+        if (source == c->argc)
+            continue;
+        export_put(w, n++ ? ",\n{\"directory\":\".\",\"file\":" : "\n{\"directory\":\".\",\"file\":");
+        export_path(w, &c->args[source].loc);
+        export_put(w, ",\"arguments\":[\"bin");
+        export_put(w, c->tool.path);
+        export_put(w, "\"");
+        for (j = 0; j < c->argc; ++j) {
+            export_put(w, ",");
+            if (c->args[j].kind == ARG_LITERAL)
+                export_string(w, c->args[j].loc.path);
+            else
+                export_path(w, &c->args[j].loc);
+        }
+        export_put(w, "]");
+        if (r->count == 1) {
+            export_put(w, ",\"output\":");
+            export_path(w, &r->outputs[0]);
+        }
+        export_put(w, "}");
+    }
+    export_put(w, n ? "\n]\n" : "]\n");
+}
+
+/* The locations of one action, each one time and at its first position. */
+typedef struct { unsigned count; const Location *loc[BUILD_ARGS]; } ExportFiles;
+
+static void export_add(ExportFiles *f, const Location *loc)
+{
+    unsigned i = 0;
+    while (i < f->count && !same_location(f->loc[i], loc))
+        ++i;
+    f->loc[i] = loc;
+    f->count += i == f->count;
+}
+
+static void export_files(const BuildRule *r, ExportFiles *in, ExportFiles *out)
+{
+    unsigned i;
+    in->count = out->count = 0;
+    for (i = 0; i < r->cmd.argc; ++i)
+        if (r->cmd.args[i].kind == ARG_READ)
+            export_add(in, &r->cmd.args[i].loc);
+    for (i = 0; i < r->count; ++i)
+        export_add(out, &r->outputs[i]);
+}
+
+enum { SHELL_PLACE = BUILD_PATH + 8 }; /* a role, a slash, a path and the end */
+
+/* F of the contract, or DIR(F): the text before the last slash of F. */
+static void shell_place(char *text, const Location *loc, int folder)
+{
+    snprintf(text, SHELL_PLACE, "%s/%s", loc->source ? "source" : "output", loc->path);
+    if (folder)
+        *strrchr(text, '/') = 0;
+}
+
+/* Write a part of the stage command of action aN. In TEXT, S is the stage, F is
+   the location and D is DIR(F). The fixed text has no other capital letter. */
+static void shell_put(TableWriter *w, const char *text, unsigned at, const Location *loc)
+{
+    char stage[32], file[SHELL_PLACE], folder[SHELL_PLACE];
+    snprintf(stage, sizeof(stage), ".kiln-export/a%u", at);
+    shell_place(file, loc, 0);
+    shell_place(folder, loc, 1);
+    for (; *text; ++text) {
+        if (*text == 'S')
+            export_put(w, stage);
+        else if (*text == 'F')
+            export_put(w, file);
+        else if (*text == 'D')
+            export_put(w, folder);
+        else
+            table_bytes(w, text, 1);
+    }
+}
+
+static void shell_each(TableWriter *w, const char *text, unsigned at, const ExportFiles *f)
+{
+    unsigned i;
+    for (i = 0; i < f->count; ++i)
+        shell_put(w, text, at, f->loc[i]);
+}
+
+/* As shell_each, but only for the first location in each folder. */
+static void shell_folders(TableWriter *w, const char *text, unsigned at, const ExportFiles *f)
+{
+    char folder[SHELL_PLACE], old[SHELL_PLACE];
+    unsigned i, j;
+    for (i = 0; i < f->count; ++i) {
+        int first = 1;
+        shell_place(folder, f->loc[i], 1);
+        for (j = 0; j < i; ++j) {
+            shell_place(old, f->loc[j], 1);
+            first &= strcmp(folder, old) != 0;
+        }
+        if (first)
+            shell_put(w, text, at, f->loc[i]);
+    }
+}
+
+/* One complete word, with quotes if the shell needs them. */
+static void shell_word(TableWriter *w, const char *word)
+{
+    static const char safe[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+                               "0123456789_-./+=:,@%";
+    if (*word && !word[strspn(word, safe)]) {
+        export_put(w, word);
+        return;
+    }
+    export_put(w, "'");
+    for (; *word; ++word) {
+        if (*word == '\'')
+            export_put(w, "'\\''");
+        else
+            table_bytes(w, word, 1);
+    }
+    export_put(w, "'");
+}
+
+/* The way from the working folder wd/ROLE/PATH to the stage, then TEXT. */
+static void shell_up(TableWriter *w, const Location *cwd, const char *text)
+{
+    const char *at;
+    export_put(w, " ../../../"); /* wd, the role and the last name */
+    for (at = cwd->path; *at; ++at)
+        if (*at == '/')
+            export_put(w, "../");
+    export_put(w, text);
+}
+
+/* The environment, the tool and the arguments. A Kiln path needs no quotes. In
+   Nix the tool is a store file, and the shell has its path in `tool`. */
+static void shell_words(TableWriter *w, const BuildCmd *c, int nix)
+{
+    char text[BUILD_NAME + 1 + BUILD_TEXT + 1], file[SHELL_PLACE];
+    unsigned i;
+    for (i = 0; i < c->envc; ++i) {
+        snprintf(text, sizeof(text), "%s=%s", c->env[i].name, c->env[i].value);
+        export_put(w, " ");
+        shell_word(w, text);
+    }
+    if (nix) {
+        export_put(w, " \"$tool\"");
+    } else {
+        shell_up(w, &c->cwd, "../../bin");
+        export_put(w, c->tool.path);
+    }
+    for (i = 0; i < c->argc; ++i) {
+        const BuildArg *a = &c->args[i];
+        if (a->kind == ARG_LITERAL) {
+            export_put(w, " ");
+            shell_word(w, a->loc.path);
+        } else {
+            shell_up(w, &c->cwd, a->kind == ARG_WRITE ? "out/" : "in/");
+            shell_place(file, &a->loc, 0);
+            export_put(w, file);
+        }
+    }
+}
+
+/* Make the stage folders of action aN. */
+static void shell_mkdir(TableWriter *w, const Location *cwd, unsigned at,
+                        const ExportFiles *in, const ExportFiles *out)
+{
+    shell_put(w, "(umask 077 && /bin/mkdir -p S/in S/out S/wd/F", at, cwd);
+    shell_folders(w, " S/in/D", at, in);
+    shell_folders(w, " S/out/D", at, out);
+    export_put(w, ")");
+}
+
+/* Start the tool of action aN, then test its outputs in the stage. */
+static void shell_run(TableWriter *w, const BuildCmd *c, unsigned at, const ExportFiles *out,
+                      int nix)
+{
+    shell_put(w, " && (cd ./S/wd/F && exec /usr/bin/env -i", at, &c->cwd);
+    shell_words(w, c, nix);
+    export_put(w, " </dev/null)");
+    shell_each(w, " && test -f S/out/F", at, out);
+}
+
+/* The stage command of action aN: one line of sh text without its line feed.
+   The caller does the escape step of its format. */
+static void shell_stage(TableWriter *w, const BuildRule *r, unsigned at, ExportForm form)
+{
+    const Location *cwd = &r->cmd.cwd;
+    ExportFiles in, out;
+    unsigned i;
+    export_files(r, &in, &out);
+    shell_put(w, "/bin/rm -rf S && ", at, cwd);
+    shell_mkdir(w, cwd, at, &in, &out);
+    shell_each(w, " && /bin/cp F S/in/F && /bin/chmod 0400 S/in/F", at, &in);
+    shell_run(w, &r->cmd, at, &out, 0);
+    shell_each(w, " && test ! -d F", at, &out);
+    export_put(w, " && /bin/mkdir -p");
+    shell_folders(w, " D", at, &out);
+    /* The tool can give different bytes the same time. Stamp a changed file
+       before moving it. Only Make also needs a new time for equal bytes. */
+    for (i = 0; i < out.count; ++i) {
+        shell_put(w, " && if ! /usr/bin/cmp -s S/out/F F; then "
+                     "/usr/bin/touch -r S/in S/out/F && /bin/mv -f S/out/F F; ", at, out.loc[i]);
+        if (form == EXPORT_MAKE)
+            shell_put(w, "else /usr/bin/touch -r S/in F; ", at, out.loc[i]);
+        export_put(w, "fi");
+    }
+}
+
+/* The command of action aN in Nix. Each action starts in a new empty folder,
+   and the shell has the store paths of the inputs and outputs in iM and oM. */
+static void shell_nix(TableWriter *w, const BuildRule *r, unsigned at)
+{
+    ExportFiles in, out;
+    char text[80];
+    unsigned i;
+    export_files(r, &in, &out);
+    shell_mkdir(w, &r->cmd.cwd, at, &in, &out);
+    for (i = 0; i < in.count; ++i) {
+        snprintf(text, sizeof(text), " && /bin/cp \"$i%u\" S/in/F && /bin/chmod 0400 S/in/F", i);
+        shell_put(w, text, at, in.loc[i]);
+    }
+    shell_run(w, &r->cmd, at, &out, 1);
+    for (i = 0; i < out.count; ++i) {
+        snprintf(text, sizeof(text), " && /bin/cp S/out/F \"$o%u\"", i);
+        shell_put(w, text, at, out.loc[i]);
+    }
+}
+
+/* Write MARK before each character of SET from START to the end. Move the text
+   from its end, because the new text goes over the old text. */
+static void export_escape(TableWriter *w, size_t start, const char *set, char mark)
+{
+    size_t i, more = 0;
+    for (i = start; i < w->used; ++i)
+        more += strchr(set, w->out[i]) != NULL;
+    w->full |= more > w->cap - w->used;
+    if (w->full)
+        return;
+    i = w->used;
+    w->used += more;
+    while (more) {
+        --i;
+        w->out[i + more] = w->out[i];
+        if (strchr(set, w->out[i]))
+            w->out[i + --more] = mark;
+    }
+}
+
+/* The stage command of action aN with `$$` for each `$`. */
+static void export_stage(TableWriter *w, const BuildRule *r, unsigned at, ExportForm form)
+{
+    size_t start = w->used;
+    shell_stage(w, r, at, form);
+    export_escape(w, start, "$", '$');
+}
+
+/* The header of a format with `#` comments. */
+static void export_header(TableWriter *w, ExportForm form)
+{
+    unsigned i;
+    export_put(w, "# kiln-export-v1 ");
+    export_put(w, export_name[form]);
+    export_put(w, "\n");
+    for (i = 0; i < sizeof(export_lost) / sizeof(*export_lost); ++i)
+        if (export_lost[i].lost & (1u << form)) {
+            export_put(w, "# lost: ");
+            export_put(w, export_lost[i].text);
+            export_put(w, "\n");
+        }
+}
+
+/* The outputs of each action, in export order. */
+static void export_all(TableWriter *w, const BuildGraph *g, const ExportOrder *o)
+{
+    ExportFiles in, out;
+    unsigned i;
+    for (i = 0; i < o->count; ++i) {
+        export_files(&g->rule[o->slot[i]], &in, &out);
+        shell_each(w, " F", i, &out);
+    }
+}
+
+static void ninja_text(TableWriter *w, const BuildGraph *g, const ExportOrder *o)
+{
+    ExportFiles in, out;
+    char text[64];
+    unsigned i;
+    export_header(w, EXPORT_NINJA);
+    export_put(w, "ninja_required_version = 1.13\nbuilddir = .kiln-export\npool kiln\n");
+    snprintf(text, sizeof(text), "  depth = %u\n", g->workers);
+    export_put(w, text);
+    export_put(w, "rule kiln\n  command = $cmd\n  description = $name\n  pool = kiln\n"
+                  "  restat = 1\n");
+    for (i = 0; i < o->count; ++i) {
+        const BuildRule *r = &g->rule[o->slot[i]];
+        export_files(r, &in, &out);
+        export_put(w, "build");
+        shell_each(w, " F", i, &out);
+        export_put(w, ": kiln");
+        shell_each(w, " F", i, &in);
+        export_put(w, " | bin");
+        export_put(w, r->cmd.tool.path);
+        snprintf(text, sizeof(text), "\n  name = a%u\n  cmd = ", i);
+        export_put(w, text);
+        export_stage(w, r, i, EXPORT_NINJA);
+        export_put(w, "\n");
+    }
+    export_put(w, "build all: phony");
+    export_all(w, g, o);
+    export_put(w, "\ndefault all\n");
+}
+
+/* Each action has one output here: export_refusal refuses the others. */
+static void make_text(TableWriter *w, const BuildGraph *g, const ExportOrder *o)
+{
+    ExportFiles in, out;
+    unsigned i;
+    export_header(w, EXPORT_MAKE);
+    export_put(w, ".POSIX:\n.SUFFIXES:\n.PHONY: all\nall:");
+    export_all(w, g, o);
+    export_put(w, "\n");
+    for (i = 0; i < o->count; ++i) {
+        const BuildRule *r = &g->rule[o->slot[i]];
+        export_files(r, &in, &out);
+        shell_each(w, "F:", i, &out);
+        shell_each(w, " F", i, &in);
+        export_put(w, " bin");
+        export_put(w, r->cmd.tool.path);
+        export_put(w, "\n\t");
+        export_stage(w, r, i, EXPORT_MAKE);
+        export_put(w, "\n");
+    }
+}
+
+/* The inputs of action aN. The checker gives each output location one owner,
+   and the owner is an action of the order. */
+static void nix_inputs(TableWriter *w, const BuildGraph *g, const ExportOrder *o, unsigned at)
+{
+    ExportFiles in, out;
+    char text[64];
+    unsigned i;
+    export_files(&g->rule[o->slot[at]], &in, &out);
+    for (i = 0; i < in.count; ++i) {
+        if (in.loc[i]->source) {
+            snprintf(text, sizeof(text), "    i%u = input ./F;\n", i);
+        } else {
+            unsigned index = 0;
+            int owner = build_owner(g, in.loc[i], &index);
+            snprintf(text, sizeof(text), "    i%u = a%u.o%u;\n", i, o->place[owner], index);
+        }
+        shell_put(w, text, at, in.loc[i]);
+    }
+}
+
+static void nix_text(TableWriter *w, const BuildGraph *g, const ExportOrder *o)
+{
+    char text[64];
+    unsigned i, j;
+    export_header(w, EXPORT_NIX);
+    export_put(w, "# note: if the Nix sandbox is off, an action can read undeclared files\n"
+                  "let\n"
+                  "  input = path: builtins.path { inherit path; name = \"kiln-input\"; };\n");
+    for (i = 0; i < o->count; ++i) {
+        const BuildRule *r = &g->rule[o->slot[i]];
+        size_t start;
+        snprintf(text, sizeof(text), "  a%u = derivation {\n    name = \"a%u\";\n", i, i);
+        export_put(w, text);
+        export_put(w, "    system = builtins.currentSystem;\n    builder = \"/bin/sh\";\n"
+                      "    args = [ \"-c\" \"");
+        start = w->used;
+        shell_nix(w, r, i);
+        export_escape(w, start, "\\\"$", '\\');
+        export_put(w, "\" ];\n    outputs = [");
+        for (j = 0; j < r->count; ++j) {
+            snprintf(text, sizeof(text), " \"o%u\"", j);
+            export_put(w, text);
+        }
+        export_put(w, " ];\n    tool = input ./bin");
+        export_put(w, r->cmd.tool.path);
+        export_put(w, ";\n");
+        nix_inputs(w, g, o, i);
+        export_put(w, "  };\n");
+    }
+    export_put(w, "in\n{ all = [");
+    for (i = 0; i < o->count; ++i)
+        for (j = 0; j < g->rule[o->slot[i]].count; ++j) {
+            snprintf(text, sizeof(text), " a%u.o%u", i, j);
+            export_put(w, text);
+        }
+    export_put(w, " ]; }\n");
+}
+
+/* The refusals in the order of the contract. The JSON graph refuses nothing. */
+static const char *export_refusal(const BuildGraph *g, const ExportOrder *o, ExportForm form,
+                                  unsigned *action)
+{
+    int run = form == EXPORT_NINJA || form == EXPORT_MAKE || form == EXPORT_NIX;
+    unsigned i, j;
+    for (i = 0; form != EXPORT_GRAPH && i < o->count; ++i) {
+        const BuildRule *r = &g->rule[o->slot[i]];
+        unsigned kinds = 0;
+        *action = i;
+        for (j = 0; j < r->count; ++j)
+            if (!strncasecmp(r->outputs[j].path, ".kiln/", 6))
+                return "reserved-root";
+        for (j = 0; j < r->cmd.argc; ++j)
+            kinds |= 1u << r->cmd.args[j].kind;
+        if (run && !r->cmd.tool.deterministic)
+            return "nondeterministic";
+        if (kinds & (1u << ARG_PACK))
+            return "pack";
+        if (run && kinds & (1u << ARG_DISCOVER))
+            return "discovery";
+        if (form == EXPORT_MAKE && r->count > 1)
+            return "many-outputs";
+    }
+    return NULL;
+}
+
+static int export_file(const char *path, const BuildGraph *g, const ExportOrder *o,
+                       ExportForm form)
+{
+    TableWriter w = {0};
+    int fd, ok;
+    w.out = malloc(EXPORT_BYTES);
+    w.cap = w.out ? EXPORT_BYTES : 0;
+    if (form == EXPORT_NINJA)
+        ninja_text(&w, g, o);
+    else if (form == EXPORT_MAKE)
+        make_text(&w, g, o);
+    else if (form == EXPORT_NIX)
+        nix_text(&w, g, o);
+    else if (form == EXPORT_GRAPH)
+        graph_text(&w, g, o);
+    else
+        compdb_text(&w, g, o);
+    fd = w.full ? -1 : native_create(path);
+    ok = fd >= 0 && native_finish(fd, native_write(fd, w.out, w.used));
+    free(w.out);
+    return ok;
+}
+
+/* The compile database has no place for a header, so its graph is written
+   next to it, and first. */
+static int export_build(const PlanRequest *p)
+{
+    const BuildGraph *g = &p->graph;
+    ExportForm form = native->form;
+    NativeWork w = {NULL, NULL, NULL, NULL};
+    ExportOrder order;
+    unsigned action = 0;
+    const char *reason;
+    char *beside = NULL;
+    int stopped, ok = 0;
+    export_order(g, &order);
+    reason = export_refusal(g, &order, form, &action);
+    if (!reason && native_space(&w, native->out)) {
+        if (form == EXPORT_COMPDB)
+            beside = native_join(native->out, strlen(native->out), ".graph.json");
+        ok = export_file(w.made, g, &order, form) &&
+             (form != EXPORT_COMPDB ||
+              (beside && export_file(w.source, g, &order, EXPORT_GRAPH)));
+    }
+    stopped = native_stopped();
+    if (ok && !stopped)
+        ok = (!beside || native_rename(w.source, beside)) && native_rename(w.made, native->out);
+    native_clear(&w);
+    free(beside);
+    if (stopped)
+        return 1;
+    fputs("{\"schema\":\"kiln-export-v1\",", stdout);
+    if (reason)
+        printf("\"error\":\"EXPORT_UNSUPPORTED\",\"format\":\"%s\",\"reason\":\"%s\",\"action\":%u}\n",
+               export_name[form], reason, action);
+    else
+        printf("%s\"format\":\"%s\"}\n", ok ? "" : "\"error\":\"OUT_WRITE\",", export_name[form]);
+    return !ok;
 }
 
 static int process(File *file, Mode mode, char *canonical, const char *path,
@@ -535,7 +1255,7 @@ static int process(File *file, Mode mode, char *canonical, const char *path,
                     return file->error.code ? report(file, mode) : status;
                 }
                 if (native)
-                    return native_build(file->plan);
+                    return native->form ? export_build(file->plan) : native_build(file->plan);
                 print_plan(file->plan);
                 return 0;
             }
@@ -605,12 +1325,22 @@ static int plain_word(const char *s)
     return *s && strncmp(s, "--", 2);
 }
 
-/* build FILE TARGET -o OUT [--c99 | --tcc PATH]. PATH can start with `--`. */
+static ExportForm export_form(const char *word)
+{
+    return !strcmp(word, "--ninja") ? EXPORT_NINJA :
+           !strcmp(word, "--make") ? EXPORT_MAKE :
+           !strcmp(word, "--nix") ? EXPORT_NIX :
+           !strcmp(word, "--graph") ? EXPORT_GRAPH :
+           !strcmp(word, "--compdb") ? EXPORT_COMPDB : EXPORT_NONE;
+}
+
+/* build FILE TARGET -o OUT [--c99 | --ninja | --make | --nix | --graph |
+   --compdb | --tcc PATH]. PATH can start with `--`. */
 static int build_words(int argc, char **argv)
 {
     return argc >= 6 && plain_word(argv[2]) && plain_word(argv[3]) &&
            !strcmp(argv[4], "-o") && plain_word(argv[5]) &&
-           (argc == 6 || (argc == 7 && !strcmp(argv[6], "--c99")) ||
+           (argc == 6 || (argc == 7 && (!strcmp(argv[6], "--c99") || export_form(argv[6]))) ||
             (argc == 8 && !strcmp(argv[6], "--tcc") && *argv[7]));
 }
 
@@ -627,7 +1357,8 @@ static int build_command(int argc, char **argv, const char *db)
     }
     command.out = argv[5];
     command.compiler = argc == 8 ? argv[7] : "tcc";
-    command.c99 = argc == 7;
+    command.form = argc == 7 ? export_form(argv[6]) : EXPORT_NONE;
+    command.c99 = argc == 7 && !command.form;
     command.stop = inv.options.stop;
     native = &command;
     status = run(argv[2], CHECK, db, argv[3], NULL);
