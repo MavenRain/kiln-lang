@@ -230,10 +230,12 @@ prefix `src/` for every response operand.
 
 ```text
 air_plan.c air_rows.c air_constraints.c air_protocol.c air_verify.c
-air_host.c air_trace.c air_prove.c air_cli.c
+air_host.c air_trace.c air_prove.c
 ```
 
-Append air.h and air_internal.h to the headers. [S10](NATIVE.md)
+[S12](SESSION.md) puts src/runproof.c after this list, as the last C
+file. It takes the place of air_cli.c. Append air.h and
+air_internal.h to the headers. [S10](NATIVE.md)
 removes package.h and puts native_text.h after runtime.h. The package
 text is now in src/stage.c. The counts do not change. Keep all 47 C
 files first, then 16 headers. Member 64 is host.inputs with the

@@ -87,9 +87,11 @@ has decision 1 for a hit, 2 for one successful start or 3 for
 two equal successful starts. The last applies on a miss with
 the repeat check, including a volatile tool. The found mask
 indexes the ordered reads, including candidates. Check every
-mask against its candidates. These pairs form O. Thus O reveals
-hits, starts, repeats and discovery choices. It contains no
-key, private byte, output digest, cache index or visit order.
+mask against its candidates. Only a candidate sets a bit, so the
+mask of an action with no candidate is 0. These pairs form O.
+Thus O reveals hits, starts, repeats and discovery choices. It
+contains no key, private byte, output digest, cache index or
+visit order.
 The plan reveals paths, limits, sizes of secret arguments, tools,
 graph structure and k. Equality of reused public roots is visible.
 

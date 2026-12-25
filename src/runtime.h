@@ -162,6 +162,7 @@ ActionStatus probe_tool(BuildTree *tree, const BuildRule *rule,
 typedef enum { DRY_RUN, FILE_BUILD, EXPLAIN, IMPACT, PERFORM, MEMORY } FileOp;
 typedef struct {
     FileOp op;
+    int session; /* build --session. A runner never sets it. */
     const char *root, *file, *target, *location;
     RunOptions options;
 } Invocation;
@@ -172,6 +173,34 @@ int file_end(int status);
 /* Return -1 for an unknown location. Nothing is printed then. */
 int plan_command(const PlanRequest *p, Invocation *inv);
 #ifndef KILN_NATIVE
+/* The inventory of a session. A count above CACHE_LIST means too many entries. */
+enum { CACHE_LIST = 8 };
+typedef struct {
+    Digest key, snapshot, output[BUILD_OUTPUTS];
+    unsigned count;
+} CacheEntry;
+typedef struct {
+    unsigned count;
+    CacheEntry entry[CACHE_LIST];
+} CacheList;
+FsCode cache_list(BuildTree *tree, volatile sig_atomic_t *stop, CacheList *list);
+
+/* One session, in runproof.c. The caller holds the writer lock from before
+   session_begin until after session_end. */
+typedef struct SessionWork SessionWork;
+/* NULL means the fault has been reported. Exit with 1. Otherwise pass the
+   recovery result to the runner under the same lock as the inventory. */
+SessionWork *session_begin(BuildTree *tree, const RunOptions *o, FsCode *recovery);
+void execute_recovered(BuildTree *tree, const BuildGraph *g, const RunOptions *o,
+                       LiveRun *run, FsCode recovery);
+/* Each reply line of a session command is one part. So hold an interrupt before
+   its first byte, and flush the line before the mask comes back. */
+void reply_begin(sigset_t *old);
+void reply_end(const sigset_t *old);
+/* Write the session line, free the work and give the exit code. The build reply
+   is out before this call. */
+int session_end(SessionWork *w, BuildTree *tree, const BuildGraph *g, const RunOptions *o,
+                const LiveRun *run, const char *status);
 int file_command(File *file, Invocation *inv);
 #else
 int native_main(int argc, char **argv, const unsigned char *table, size_t size);

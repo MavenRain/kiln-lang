@@ -735,7 +735,8 @@ static void no_visits(Coordinator *c)
     }
 }
 
-void execute_files(BuildTree *tree, const BuildGraph *g, const RunOptions *o, LiveRun *run)
+static void run_files(BuildTree *tree, const BuildGraph *g, const RunOptions *o,
+                      LiveRun *run, const FsCode *recovery)
 {
     Coordinator c = {0};
     BuildIssue issue;
@@ -755,7 +756,7 @@ void execute_files(BuildTree *tree, const BuildGraph *g, const RunOptions *o, Li
         schedule(&c);
         return;
     }
-    run->error = cache_recover(tree);
+    run->error = recovery ? *recovery : cache_recover(tree);
     if (run->error != FS_OK) {
         run->status = RUN_CACHE;
         run->prediction.blocked = g->keys;
@@ -785,6 +786,19 @@ void execute_files(BuildTree *tree, const BuildGraph *g, const RunOptions *o, Li
         run->status = RUN_BLOCKED;
     free(c.lane);
 }
+
+void execute_files(BuildTree *tree, const BuildGraph *g, const RunOptions *o, LiveRun *run)
+{
+    run_files(tree, g, o, run, NULL);
+}
+
+#ifndef KILN_NATIVE
+void execute_recovered(BuildTree *tree, const BuildGraph *g, const RunOptions *o,
+                       LiveRun *run, FsCode recovery)
+{
+    run_files(tree, g, o, run, &recovery);
+}
+#endif
 
 /* A named spawn observes ProcResult directly. It has no publication
    authority. In particular, it cannot install a result on exit zero. */

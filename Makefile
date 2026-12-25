@@ -18,8 +18,8 @@ VERIFIER := $(filter-out src/fri.c,$(PROOF)) src/sha3.c
 CORE += $(PROOF)
 AIR_CHECK := src/air_plan.c src/air_rows.c src/air_constraints.c src/air_protocol.c src/air_verify.c
 AIR_BUILD := $(AIR_CHECK) src/air_host.c src/air_trace.c
-AIR := $(AIR_BUILD) src/air_prove.c src/air_cli.c
-CORE += $(AIR)
+AIR := $(AIR_BUILD) src/air_prove.c
+CORE += $(AIR) src/runproof.c
 SOURCES := src/main.c $(CORE)
 HEADERS := src/syntax.h src/kernel.h src/finite.h src/store.h src/database.h src/build.h
 HEADERS += src/fs.h src/sha3.h src/proc.h src/confine.h src/runtime.h src/native_text.h
@@ -234,6 +234,89 @@ air-proof: $(BUILD)/air-verify $(BUILD)/air-prove
 
 air-streams: build $(BUILD)/air-verify $(BUILD)/air-cli
 	$(BUILD)/air-cli "$(S6_WORK)"
+
+# Check the inputs and directory checks of the session tests without a proof.
+S12_HARNESS := test/s12/harness.h test/s12/directory.h
+S12_BUILD_DEPS := $(S12_HARNESS) test/s12/entries.h test/s12/edit.h
+S12_FIXTURES := test/s12/fixtures.c test/s12/plan.c
+S12_FIXTURE_DEPS := $(S12_BUILD_DEPS) test/s12/plan.h test/air_case.h
+$(BUILD)/s12-fixture-test: $(S12_FIXTURES) $(S12_FIXTURE_DEPS) $(AIR_CHECK) $(AIR_SUPPORT) $(HEADERS) Makefile | $(BUILD)/.dir
+	$(TCC) $(CFLAGS) -o $@ $(S12_FIXTURES) $(AIR_CHECK) $(AIR_SUPPORT)
+
+.PHONY: s12-fixture-test
+s12-fixture-test: $(BUILD)/s12-fixture-test
+	$(BUILD)/s12-fixture-test "$(BUILD)"
+
+# The refusal cases of the session contract. No older gate runs them.
+S12_REFUSE := test/s12/refuse.c test/s12/plan.c
+S12_REFUSE_DEPS := $(S12_HARNESS) test/s12/edit.h test/s12/cases.h test/s12/plan.h
+$(BUILD)/s12-refuse-test: $(S12_REFUSE) $(S12_REFUSE_DEPS) $(AIR_CHECK) $(AIR_SUPPORT) $(HEADERS) Makefile | $(BUILD)/.dir
+	$(TCC) $(CFLAGS) -o $@ $(S12_REFUSE) $(AIR_CHECK) $(AIR_SUPPORT)
+
+.PHONY: s12-refuse-test
+s12-refuse-test: build $(BUILD)/s12-refuse-test
+	$(BUILD)/s12-refuse-test "$(BUILD)"
+
+# The cases of build --session. No older gate runs them.
+$(BUILD)/s12-session-test: test/s12/session_build.c test/s12/session_cases.h $(S12_BUILD_DEPS) src/sha3.c $(HEADERS) Makefile | $(BUILD)/.dir
+	$(TCC) $(CFLAGS) -o $@ test/s12/session_build.c src/sha3.c
+
+.PHONY: s12-session-test
+s12-session-test: build $(BUILD)/test-tool $(BUILD)/s12-session-test
+	$(BUILD)/s12-session-test "$(BUILD)"
+
+# The link tags and the session transcript. No older gate runs them.
+$(BUILD)/s12-air-session-test: test/s12/air_session.c test/air_case.h $(AIR_BUILD) $(AIR_SUPPORT) src/keys.c $(HEADERS) Makefile | $(BUILD)/.dir
+	$(TCC) $(CFLAGS) -o $@ $< $(AIR_BUILD) $(AIR_SUPPORT) src/keys.c
+
+.PHONY: s12-air-session-test
+s12-air-session-test: $(BUILD)/s12-air-session-test
+	$(BUILD)/s12-air-session-test
+
+# A session proof and its refusals. It takes minutes. No older gate runs it.
+$(BUILD)/s12-air-proof-test: test/s12/air_proof.c test/air_case.h $(AIR) $(AIR_SUPPORT) src/keys.c $(HEADERS) Makefile | $(BUILD)/.dir
+	$(TCC) $(CFLAGS) -o $@ $< $(AIR_BUILD) $(AIR_SUPPORT) src/keys.c
+
+.PHONY: s12-air-proof-test
+s12-air-proof-test: $(BUILD)/s12-air-proof-test
+	$(BUILD)/s12-air-proof-test
+
+# The command that checks a session, with a real proof. It takes minutes. No older gate runs it.
+$(BUILD)/s12-verify-test: test/s12/verify_cli.c $(S12_HARNESS) test/air_case.h $(AIR) $(AIR_SUPPORT) src/keys.c $(HEADERS) Makefile | $(BUILD)/.dir
+	$(TCC) $(CFLAGS) -o $@ $< $(AIR) $(AIR_SUPPORT) src/keys.c
+
+.PHONY: s12-verify-test
+s12-verify-test: build $(BUILD)/s12-verify-test
+	$(BUILD)/s12-verify-test "$(BUILD)"
+
+# The inventory of a session has the entries that a lookup can find. No older gate runs it.
+$(BUILD)/s12-cache-list-test: test/s12/cache_list.c test/files.h $(CORE) $(HEADERS) Makefile | $(BUILD)/.dir
+	$(TCC) $(CFLAGS) -o $@ $< src/cache.c src/keys.c src/stage.c src/proc.c src/fs.c src/graph.c src/sha3.c
+
+.PHONY: s12-cache-list-test
+s12-cache-list-test: $(BUILD)/s12-cache-list-test
+	$(BUILD)/s12-cache-list-test "$(S6_WORK)"
+
+# The witness and the statement of a run, without a proof. The test has the text of runproof.c.
+$(BUILD)/s12-session-witness-test: test/s12/session_witness.c test/s12/directory.h test/files.h test/domain.h test/air_case.h $(SOURCES) $(HEADERS) Makefile | $(BUILD)/.dir
+	$(TCC) $(CFLAGS) -Dmain=kiln_main -o $@ $< src/main.c $(filter-out src/runproof.c,$(CORE)) -lsqlite3
+
+.PHONY: s12-session-witness-test
+s12-session-witness-test: $(BUILD)/s12-session-witness-test $(BUILD)/test-tool
+	$(BUILD)/s12-session-witness-test "$(S6_WORK)"
+
+# One real proof with the same program. It takes minutes.
+.PHONY: s12-session-prove-test
+s12-session-prove-test: $(BUILD)/s12-session-witness-test $(BUILD)/test-tool
+	$(BUILD)/s12-session-witness-test "$(S6_WORK)" proof
+
+# The exit of a session command and its build reply under an interrupt. No proof is made. The test has the text of runcli.c.
+$(BUILD)/s12-session-exit-test: test/s12/session_exit.c test/files.h $(SOURCES) $(HEADERS) Makefile | $(BUILD)/.dir
+	$(TCC) $(CFLAGS) -Dmain=kiln_main -o $@ $< src/main.c $(filter-out src/runcli.c,$(CORE)) -lsqlite3
+
+.PHONY: s12-session-exit-test
+s12-session-exit-test: $(BUILD)/s12-session-exit-test
+	$(BUILD)/s12-session-exit-test "$(S6_WORK)"
 
 $(BUILD)/air-live: test/air_live.c test/files.h test/domain.h test/observe.h $(SOURCES) $(HEADERS) Makefile | $(BUILD)/.dir
 	$(TCC) $(CFLAGS) -o $@ test/air_live.c $(CORE) -lsqlite3

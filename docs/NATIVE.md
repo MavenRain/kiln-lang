@@ -212,7 +212,9 @@ langc and the runner have two more rules for the end of the command:
   `langc build` this can occur after the rename. OUT is then the new
   file.
 - After an interrupt the exit is 130. This has priority over exit 1 and
-  over the exit 2 of a stdout fault.
+  over the exit 2 of a stdout fault. There is one exception: when
+  `build --session` has its proof file in place, a later interrupt does
+  not count. The session guide has the details.
 
 ## 4. Emission byte rules
 

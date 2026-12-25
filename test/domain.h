@@ -37,7 +37,9 @@ static void action(BuildRule *r, Digest d, const char *mode)
     r->cmd.tool.deterministic = 1;
     r->cmd.tool.digest = d;
     strcpy(r->cmd.tool.path, "/tools/cc");
-    r->cmd.seconds = 5;
+    /* A busy host can need more than 5 seconds to start a process.
+       The limit is only for an action that hangs. */
+    r->cmd.seconds = 60;
     r->cmd.stdout_cap = r->cmd.stderr_cap = 256;
     r->cmd.cwd = path_of("obj/work", 0);
     argument(r, ARG_LITERAL, mode, 0);

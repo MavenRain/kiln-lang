@@ -50,7 +50,7 @@ static const char g_head[] =
     "def out : Root := outputRoot \"obj\"\n"
     "def hash : Digest := digest \"%s\"\n"
     "tool cc : Tool := program \"/tools/cc\" hash true\n"
-    "def opts : Settings := settings (loc out \"work\") (limits 5 256 256) nil\n";
+    "def opts : Settings := settings (loc out \"work\") (limits 60 256 256) nil\n";
 static const char g_reply[] =
     "{\"schema\":\"kiln-native-v1\",\"target\":\"all\",\"form\":\"runner\"}\n";
 

@@ -27,7 +27,8 @@ static const unsigned char *take(Verifier *v, size_t n)
     return start;
 }
 
-static AirError public_coins(Verifier *v, ZkDigest claim)
+/* session is NULL for an S9 proof. Then claim is the digest of the statement. */
+static AirError public_coins(Verifier *v, ZkDigest claim, const AirSessionDigest *session)
 {
     const AirShape *s = &v->c.shape;
     AirChallenges *k = &v->challenge;
@@ -35,10 +36,16 @@ static AirError public_coins(Verifier *v, ZkDigest claim)
     unsigned char header[32];
     const unsigned char *p = take(v, sizeof(header));
     unsigned i;
-    air_header(header, s);
+    if (session)
+        air_session_header(header, s);
+    else
+        air_header(header, s);
     if (!p || memcmp(header, p, sizeof(header)))
         return AIR_HEADER;
-    t = air_begin(s, header, claim, k->root[0]);
+    if (session)
+        air_session_begin(s, header, session, &k->root[0], &t);
+    else
+        t = air_begin(s, header, claim, k->root[0]);
     if (!air_coin(&t, AIR_POLE, 0, &k->pole))
         return AIR_COIN;
     for (i = 1; i <= s->rounds+1; ++i) {
@@ -197,14 +204,15 @@ static AirError query(Verifier *v, unsigned serial)
     return zk_equal(folded, k->constant) ? AIR_OK : AIR_FINAL;
 }
 
-static AirError check_proof(Verifier *v, const AirStatement *s, const AirInitial *first,
+static AirError check_proof(Verifier *v, const AirStatement *s, const AirTags *tags,
+                            const AirSessionDigest *session, const AirInitial *first,
                             const unsigned char *data, size_t n)
 {
     unsigned char bytes[AIR_PUBLIC_CAP];
     size_t length;
     unsigned i;
     ZkFp g;
-    AirError e = air_compile(s, &v->c);
+    AirError e = air_compile_session(s, tags, &v->c);
     if (e)
         return e;
     if (n != v->c.shape.bytes)
@@ -215,7 +223,7 @@ static AirError check_proof(Verifier *v, const AirStatement *s, const AirInitial
     v->p = data;
     v->left = n;
     v->challenge.root[0] = first->digest;
-    e = public_coins(v, zk_raw_hash(bytes, (ZkLength){length}));
+    e = public_coins(v, zk_raw_hash(bytes, (ZkLength){length}), session);
     if (e)
         return e;
     air_powers(v->weights, v->challenge.alpha, AIR_IDENTITIES);
@@ -232,8 +240,9 @@ static AirError check_proof(Verifier *v, const AirStatement *s, const AirInitial
     return v->left ? AIR_LENGTH : AIR_OK;
 }
 
-AirError air_verify(const AirStatement *s, const AirInitial *first,
-                    const unsigned char *data, size_t n)
+static AirError verify_with(const AirStatement *s, const AirTags *tags,
+                            const AirSessionDigest *session, const AirInitial *first,
+                            const unsigned char *data, size_t n)
 {
     Verifier *v;
     AirError e;
@@ -244,9 +253,25 @@ AirError air_verify(const AirStatement *s, const AirInitial *first,
     v = malloc(sizeof(*v));
     if (!v)
         return AIR_MEMORY;
-    e = check_proof(v, s, first, data, n);
+    e = check_proof(v, s, tags, session, first, data, n);
     free(v);
     return e;
+}
+
+AirError air_verify(const AirStatement *s, const AirInitial *first,
+                    const unsigned char *data, size_t n)
+{
+    return verify_with(s, NULL, NULL, first, data, n);
+}
+
+/* NULL tags or a NULL digest would select a part of the S9 verifier. */
+AirError air_verify_session(const AirStatement *s, const AirTags *tags,
+                            const AirSessionDigest *session, const AirInitial *first,
+                            const unsigned char *data, size_t n)
+{
+    if (!tags || !session)
+        return AIR_ARGUMENT;
+    return verify_with(s, tags, session, first, data, n);
 }
 
 AirError air_read_public(AirStatement *s)

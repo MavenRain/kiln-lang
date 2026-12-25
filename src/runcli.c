@@ -9,6 +9,9 @@
 #define BIT(i) (1u << (i))
 
 static volatile sig_atomic_t interrupted;
+/* The proof file is in its place, so a later interrupt does not count. Without a
+   proof the exit 130 keeps its priority over 1 and 2. */
+static int settled;
 static struct sigaction saved;
 
 static void cancel(int sig)
@@ -23,6 +26,7 @@ int file_begin(Invocation *inv)
 {
     struct sigaction handler = {0};
     interrupted = 0;
+    settled = 0;
     inv->options.stop = &interrupted;
     handler.sa_handler = cancel;
     sigemptyset(&handler.sa_mask);
@@ -32,7 +36,7 @@ int file_begin(Invocation *inv)
 int file_end(int status)
 {
     sigaction(SIGINT, &saved, NULL);
-    return interrupted ? 130 : status;
+    return interrupted && !settled ? 130 : status;
 }
 
 /* `named` is the number of operands before LOC: FILE and TARGET give 2
@@ -52,6 +56,10 @@ static int command_arguments(int argc, char **argv, int named, Invocation *inv)
     if (i > last)
         return 0;
     inv->op = i;
+    if (named && i == FILE_BUILD && p < argc && !strcmp(argv[p], "--session")) {
+        inv->session = 1;
+        ++p;
+    }
     if ((i == DRY_RUN || i == FILE_BUILD || i == EXPLAIN) && p < argc &&
         !strcmp(argv[p], "--force")) {
         inv->options.force = 1;
@@ -360,6 +368,28 @@ static int select_location(const BuildGraph *g, const char *name, int inputs,
     return 0;
 }
 
+#ifndef KILN_NATIVE
+/* The build reply does not change. One session line follows it. If the session
+   cannot begin, no action starts and there is no build reply. */
+static int build_session(BuildTree *tree, const PlanRequest *p, Invocation *inv,
+                         LiveRun *run)
+{
+    FsCode recovery;
+    SessionWork *w = session_begin(tree, &inv->options, &recovery);
+    sigset_t old;
+    int status;
+    if (!w)
+        return 1;
+    execute_recovered(tree, &p->graph, &inv->options, run, recovery);
+    reply_begin(&old);
+    build_result(p, run, inv->options.events);
+    reply_end(&old);
+    status = session_end(w, tree, &p->graph, &inv->options, run, status_name(run->status));
+    settled = !status;
+    return status;
+}
+#endif
+
 static int operate(BuildTree *tree, const PlanRequest *p, Invocation *inv,
                    const Location *loc)
 {
@@ -376,6 +406,13 @@ static int operate(BuildTree *tree, const PlanRequest *p, Invocation *inv,
         puts("{\"schema\":\"kiln-host-v1\",\"error\":\"Io\"}");
         return 1;
     }
+#ifndef KILN_NATIVE
+    if (inv->op == FILE_BUILD && inv->session) {
+        status = build_session(tree, p, inv, run);
+        free(run);
+        return status;
+    }
+#endif
     if (inv->op == FILE_BUILD) {
         execute_files(tree, &p->graph, &inv->options, run);
         build_result(p, run, inv->options.events);

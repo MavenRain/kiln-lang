@@ -542,7 +542,9 @@ static void more_files(void)
 static void process_faults(void)
 {
     BuildCmd *cmd = &g.rule[0].cmd;
+    unsigned limit;
     one();
+    limit = cmd->seconds;
     check_run(RUN_OK, 1, 0, 1);
     strcpy(cmd->args[0].loc.path, "signal");
     check_run(RUN_SIGNAL, 1, 0, 1);
@@ -557,7 +559,7 @@ static void process_faults(void)
     check_run(RUN_OVER, 1, 0, 1);
     NEED(actual.step[0].result.tag == PROC_OVER && !actual.step[0].result.out.count);
     exact_file(root, "output/obj/out", "A", 1);
-    cmd->seconds = 5;
+    cmd->seconds = limit;
     cmd->stdout_cap = 256;
     strcpy(cmd->args[0].loc.path, "copy");
     check_run(RUN_OK, 0, 0, 0);

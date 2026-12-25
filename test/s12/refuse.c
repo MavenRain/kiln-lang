@@ -1,0 +1,451 @@
+/* Run the hand-written refusal cases R1 to R5 of the session contract
+   against the command. Each part of a case has its own new directory. The
+   tables are in cases.h and the edit notation is in edit.h. */
+#define _XOPEN_SOURCE 700
+#define _DARWIN_C_SOURCE
+#include "harness.h"
+#include "edit.h"
+#include "cases.h"
+#include "plan.h"
+
+enum { LIMIT_MS = 20000, S9_AT = 48, S9_SIZE = 510, SYMBOLS = 3, GROUPS = 5 };
+
+typedef struct {
+    const char *title;
+    const char *letters;
+    unsigned ran, failed, open;
+} Group;
+
+/* All bytes of one part, and the expected state of its record directory. */
+typedef struct {
+    Blob x, proof, want, none;
+    Blob record[2];
+    char name[2][65];
+    DirFile expect[2];
+    const StateDef *state;
+} Bench;
+
+static Blob object[OBJ_COUNT];
+static const char *plan_fault[OBJ_COUNT];
+static Symbol symbol[SYMBOLS] = {{"@H(A)", {0}}, {"@H(B)", {0}}, {"@T(44*32,b0*32)", {0}}};
+static const Symbols known = {symbol, SYMBOLS};
+static char langc[S12_PATH];
+static char workspace[S12_PATH];
+
+static Group group[GROUPS] = {
+    {"R1 statement", "FS", 0, 0, 0}, {"R2 proof file", "P", 0, 0, 0}, {"R3 order", "O", 0, 0, 0},
+    {"R4 links", "L", 0, 0, 0}, {"R5 replay", "U", 0, 0, 0},
+};
+
+static Group *group_of(const char *name)
+{
+    unsigned i;
+    for (i = 0; i + 1 < GROUPS && !strchr(group[i].letters, name[0]); ++i) {
+    }
+    return &group[i];
+}
+
+static const Blob *object_at(Object o)
+{
+    return (unsigned)o < OBJ_COUNT ? &object[o] : NULL;
+}
+
+static int load(int dir, Object o, const char *name, size_t n)
+{
+    return file_read(dir, name, &object[o])
+        && (object[o].n == n ? 1 : setup_fault("wrong length", name));
+}
+
+static int same_at(Object o, size_t off, const unsigned char *want, size_t n, const char *what)
+{
+    const Blob *b = object_at(o);
+    return b && off <= b->n && n <= b->n - off && !memcmp(b->p + off, want, n)
+        ? 1 : setup_fault("the base files do not agree", what);
+}
+
+/* Load the bases and compare them with each other. */
+static int bases(void)
+{
+    unsigned char tag[68];
+    Blob plan = {NULL, 0};
+    int ok, dir = open("test/s12", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir < 0)
+        return setup_fault("cannot open", "test/s12");
+    ok = load(dir, OBJ_A, "A.bin", 662) && load(dir, OBJ_B, "B.bin", 806)
+        && load(dir, OBJ_C, "C.bin", 806) && load(dir, OBJ_RECORD_A, "A.record.bin", 392)
+        && load(dir, OBJ_RECORD_B, "B.record.bin", 392) && file_read(dir, "S9-HAND-A.bin", &plan)
+        && (plan.n == S9_SIZE ? 1 : setup_fault("wrong length", "S9-HAND-A.bin"));
+    close(dir);
+    if (!ok)
+        return 0;
+    memcpy(tag, "K12T", 4);
+    memset(tag + 4, 0x44, 32);
+    memset(tag + 36, 0xb0, 32);
+    digest_of(object[OBJ_A].p, object[OBJ_A].n, symbol[0].bytes);
+    digest_of(object[OBJ_B].p, object[OBJ_B].n, symbol[1].bytes);
+    digest_of(tag, sizeof(tag), symbol[2].bytes);
+    ok = same_at(OBJ_A, S9_AT, plan.p, plan.n, "A and S9-HAND-A")
+        && same_at(OBJ_A, 562, symbol[2].bytes, 32, "A and the tag of slot 0")
+        && same_at(OBJ_RECORD_A, 40, symbol[0].bytes, 32, "the record of A and A")
+        && same_at(OBJ_RECORD_B, 40, symbol[1].bytes, 32, "the record of B and B")
+        && (sealed(&object[OBJ_RECORD_A]) ? 1 : setup_fault("wrong last field", "A.record.bin"))
+        && (sealed(&object[OBJ_RECORD_B]) ? 1 : setup_fault("wrong last field", "B.record.bin"));
+    blob_free(&plan);
+    return ok;
+}
+
+/* The S9 check must accept the S9 statement in A, B and C. */
+static void plans(void)
+{
+    static const Object list[3] = {OBJ_A, OBJ_B, OBJ_C};
+    static const char *const names[3] = {"A", "B", "C"};
+    unsigned i;
+    for (i = 0; i < 3; ++i) {
+        plan_fault[list[i]] = s9_check(object[list[i]].p + S9_AT, S9_SIZE);
+        printf("base %s: the S9 check gives %s\n", names[i],
+               plan_fault[list[i]] ? plan_fault[list[i]] : "accepted");
+    }
+}
+
+static int first_row(unsigned i)
+{
+    return !i || strcmp(case_table[i].name, case_table[i - 1].name);
+}
+
+static int last_row(unsigned i)
+{
+    return i + 1 == CASE_ROWS || strcmp(case_table[i].name, case_table[i + 1].name);
+}
+
+/* Each case name of R1 to R5 is in exactly one of the two tables. */
+static int complete(void)
+{
+    static const char letters[] = "FSPOLU";
+    static const unsigned counts[] = {8, 22, 15, 22, 17, 15};
+    unsigned i, k, n, total = 0, rows = OPEN_ROWS;
+    for (i = 0; i < CASE_ROWS; ++i)
+        rows += first_row(i) ? 1 : 0;
+    for (k = 0; k < sizeof(counts)/sizeof(counts[0]); ++k)
+        for (n = 1; n <= counts[k]; ++n) {
+            char name[16];
+            unsigned hits = 0;
+            snprintf(name, sizeof(name), "%c%02u", letters[k], n);
+            for (i = 0; i < CASE_ROWS; ++i)
+                hits += first_row(i) && !strcmp(case_table[i].name, name) ? 1 : 0;
+            for (i = 0; i < OPEN_ROWS; ++i)
+                hits += !strcmp(needs_real[i].name, name) ? 1 : 0;
+            if (hits != 1)
+                return setup_fault("the case is not in exactly one table", name);
+            ++total;
+        }
+    return rows == total ? 1 : setup_fault("unknown case name", "tables");
+}
+
+static int size_is(const Blob *b, size_t n, const char *what)
+{
+    return b->n == n ? 1 : setup_fault("wrong length after the edits", what);
+}
+
+static const Blob *proof_subject(ProofOf of, const Bench *b)
+{
+    switch (of) {
+    case OF_X:
+        return &b->x;
+    case OF_A:
+        return object_at(OBJ_A);
+    }
+    return NULL;
+}
+
+static int plan_is(const Case *c, const Bench *b)
+{
+    switch (c->plan) {
+    case PLAN_ANY:
+        return 1;
+    case PLAN_ACCEPTED:
+        return b->x.n >= S9_AT + S9_SIZE && !s9_check(b->x.p + S9_AT, S9_SIZE)
+            ? 1 : setup_fault("the S9 check refuses the edited S9 statement", c->name);
+    }
+    return 0;
+}
+
+static int make_bytes(const Case *c, Bench *b)
+{
+    const Blob *base = object_at(c->base), *subject = proof_subject(c->proof_of, b);
+    Blob whole = {NULL, 0};
+    int ok = base && subject && edit_apply(base, c->edit, &known, &b->x)
+        && size_is(&b->x, c->length, "statement") && plan_is(c, b) && wrap_proof(subject, &whole)
+        && size_is(&whole, 49, "W(X)") && edit_apply(&whole, c->proof_edit, &known, &b->proof)
+        && size_is(&b->proof, c->proof_length, "proof file") && refusal_line(&b->want, c->code, NULL);
+    blob_free(&whole);
+    return ok;
+}
+
+/* A file with mode 000. It must be closed to this user also. */
+static int closed_file(int dir, const char *name, const Blob *bytes)
+{
+    int fd;
+    if (!file_make(dir, name, bytes, 0))
+        return 0;
+    fd = openat(dir, name, O_RDONLY | O_CLOEXEC);
+    if (fd < 0 && errno == EACCES)
+        return 1;
+    if (fd >= 0)
+        close(fd);
+    return setup_fault("mode 000 is open, do not run as root", name);
+}
+
+static int place(int dir, const char *where, const char *name, const Blob *bytes, FileKind kind)
+{
+    char target[64], path[S12_PATH];
+    int ok = 0;
+    snprintf(target, sizeof(target), "%s.target", name);
+    switch (kind) {
+    case AS_FILE:
+        return file_make(dir, name, bytes, 0600);
+    case AS_ABSENT:
+        return 1;
+    case AS_DIR:
+        ok = !mkdirat(dir, name, 0700);
+        break;
+    case AS_FIFO:
+        ok = path_join(path, sizeof(path), where, name) && !mkfifo(path, 0600);
+        break;
+    case AS_CLOSED:
+        return closed_file(dir, name, bytes);
+    case AS_LINK:
+        ok = file_make(dir, target, bytes, 0600) && !symlinkat(target, dir, name);
+        break;
+    case AS_LINK_DIR:
+        ok = !mkdirat(dir, target, 0700) && !symlinkat(target, dir, name);
+        break;
+    }
+    return ok ? 1 : setup_fault("cannot place", name);
+}
+
+static int place_state(int dir, const Case *c, Bench *b)
+{
+    const StateDef *s = state_of(c->state);
+    int at, ok = 1;
+    unsigned i;
+    if (!s || s->count > 2)
+        return setup_fault("unknown state", c->name);
+    b->state = s;
+    if (!s->exists)
+        return 1;
+    if (mkdirat(dir, "record", 0700))
+        return setup_fault("cannot make", "record");
+    at = openat(dir, "record", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (at < 0)
+        return setup_fault("cannot open", "record");
+    for (i = 0; ok && i < s->count; ++i) {
+        const StateFile *f = &s->file[i];
+        const Blob *from = object_at(f->bytes);
+        unsigned k;
+        for (k = 0; k < 32; ++k)
+            snprintf(b->name[i] + 2*k, 3, "%02x", f->id);
+        b->expect[i].name = b->name[i];
+        b->expect[i].bytes = &b->record[i];
+        b->expect[i].mode = f->mode;
+        ok = from && edit_apply(from, f->edit, &known, &b->record[i])
+            && (f->mode ? file_make(at, b->name[i], &b->record[i], f->mode)
+                        : closed_file(at, b->name[i], &b->record[i]));
+    }
+    close(at);
+    return ok;
+}
+
+static void show(const Blob *b)
+{
+    size_t i;
+    printf("%lu bytes \"", (unsigned long)b->n);
+    for (i = 0; i < b->n && i < 160; ++i)
+        if (b->p[i] >= 32 && b->p[i] < 127)
+            putchar(b->p[i]);
+        else
+            printf("\\x%02x", b->p[i]);
+    printf("\"%s", b->n > 160 ? " and more" : "");
+}
+
+static int stream_same(const char *label, const char *what, const Blob *got, const Blob *want)
+{
+    if (blob_same(got, want))
+        return 1;
+    printf("FAIL %s %s: got ", label, what);
+    show(got);
+    printf(", want ");
+    show(want);
+    printf("\n");
+    return 0;
+}
+
+static int state_same(const char *label, const char *record, const Bench *b)
+{
+    char why[256] = "the directory is there, want no directory";
+    int ok = b->state->exists ? dir_same(record, b->expect, b->state->count, why, sizeof(why))
+                              : path_absent(record);
+    if (!ok)
+        printf("FAIL %s DIR after: %s\n", label, why);
+    return ok;
+}
+
+/* Check all four results. One wrong result does not hide the next one. */
+static int judge(const char *label, const char *record, const Bench *b, const Outcome *r)
+{
+    int ok = !r->late && !r->signal && r->code == 1;
+    if (r->late)
+        printf("FAIL %s: no exit in %d ms\n", label, LIMIT_MS);
+    else if (r->signal)
+        printf("FAIL %s: signal %d, want exit 1\n", label, r->signal);
+    else if (r->code != 1)
+        printf("FAIL %s: exit %d, want 1\n", label, r->code);
+    ok = stream_same(label, "stdout", &r->out, &b->want) && ok;
+    ok = stream_same(label, "stderr", &r->err, &b->none) && ok;
+    return state_same(label, record, b) && ok;
+}
+
+static int launch(int dir, const char *where, const Case *c, const char *label, Outcome *r)
+{
+    char record[S12_PATH], proof[S12_PATH], statement[S12_PATH];
+    char *recorded[] = {langc, "--record", record, "verify", proof, statement, NULL};
+    char *plain[] = {langc, "verify", proof, statement, NULL};
+    char *exchanged[] = {langc, "--record", record, "verify", statement, proof, NULL};
+    if (!path_join(record, sizeof(record), where, "record")
+        || !path_join(proof, sizeof(proof), where, "proof")
+        || !path_join(statement, sizeof(statement), where, "statement"))
+        return 0;
+    switch (c->form) {
+    case RECORDED:
+        return command_run(dir, recorded, NULL, label, LIMIT_MS, r);
+    case PLAIN:
+        return command_run(dir, plain, NULL, label, LIMIT_MS, r);
+    case EXCHANGED:
+        return command_run(dir, exchanged, NULL, label, LIMIT_MS, r);
+    }
+    return setup_fault("unknown form", label);
+}
+
+/* Remove only the names that this test made. A file of the command stays,
+   and then its directory stays too. */
+static void clean(int home, int dir, const char *where, const char *label, const Bench *b)
+{
+    static const char *const names[] = {"record", "statement", "statement.target", "proof", "proof.target"};
+    unsigned i;
+    int at = openat(dir, "record", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    for (i = 0; at >= 0 && i < 2; ++i)
+        if (b->expect[i].name)
+            entry_remove(at, b->expect[i].name);
+    if (at >= 0)
+        close(at);
+    for (i = 0; i < sizeof(names)/sizeof(names[0]); ++i)
+        entry_remove(dir, names[i]);
+    if (unlinkat(home, label, AT_REMOVEDIR))
+        printf("KEPT %s: it has a file that the test did not make\n", where);
+}
+
+static int run_part(int home, const Case *c)
+{
+    char label[32], where[S12_PATH], record[S12_PATH];
+    static Bench b;
+    Outcome r;
+    int dir, ready, ok = 0;
+    fault[0] = 0;
+    errno = 0;
+    memset(&b, 0, sizeof(b));
+    memset(&r, 0, sizeof(r));
+    snprintf(label, sizeof(label), "%s%s", c->name, c->part);
+    if (!path_join(where, sizeof(where), workspace, label)
+        || !path_join(record, sizeof(record), where, "record") || mkdirat(home, label, 0700)) {
+        printf("SETUP %s: cannot make the case directory (errno %d)\n", label, errno);
+        return 0;
+    }
+    dir = openat(home, label, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    ready = dir >= 0 && make_bytes(c, &b) && place(dir, where, "statement", &b.x, c->statement)
+        && place(dir, where, "proof", &b.proof, c->proof) && place_state(dir, c, &b)
+        && launch(dir, where, c, label, &r);
+    if (ready)
+        ok = judge(label, record, &b, &r);
+    if (!ready || fault[0])
+        printf("SETUP %s: %s\n", label, fault[0] ? fault : "cannot open the case directory");
+    if (plan_fault[c->base])
+        printf("SETUP %s: the S9 check refuses the base, %s\n", label, plan_fault[c->base]);
+    ok = ok && ready && !fault[0] && !plan_fault[c->base];
+    clean(home, dir, where, label, &b);
+    if (dir >= 0)
+        close(dir);
+    outcome_free(&r);
+    blob_free(&b.x);
+    blob_free(&b.proof);
+    blob_free(&b.want);
+    blob_free(&b.record[0]);
+    blob_free(&b.record[1]);
+    return ok;
+}
+
+static void run_cases(int home)
+{
+    unsigned i;
+    int ok = 1;
+    for (i = 0; i < CASE_ROWS; ++i) {
+        const Case *c = &case_table[i];
+        ok = (first_row(i) ? 1 : ok) & run_part(home, c);
+        if (last_row(i)) {
+            Group *g = group_of(c->name);
+            ++g->ran;
+            g->failed += ok ? 0 : 1;
+            if (ok)
+                printf("PASS %s\n", c->name);
+        }
+    }
+}
+
+static int stop(const char *what)
+{
+    printf("SETUP %s: %s\n", what, fault);
+    printf("s12 refuse: no case ran\n");
+    return 2;
+}
+
+int main(int argc, char **argv)
+{
+    unsigned i, ran = 0, failed = 0, open_cases = 0;
+    int home, n;
+    if (argc != 2) {
+        fprintf(stderr, "usage: s12-refuse-test BUILD\n");
+        return 2;
+    }
+    if (!complete())
+        return stop("tables");
+    if (!bases())
+        return stop("bases");
+    if (!path_join(langc, sizeof(langc), argv[1], "langc"))
+        return stop("command");
+    n = snprintf(workspace, sizeof(workspace), "%s/s12-refuse.XXXXXX", argv[1]);
+    if (n < 0 || (size_t)n >= sizeof(workspace) || !mkdtemp(workspace)) {
+        setup_fault("cannot make a directory", argv[1]);
+        return stop("workspace");
+    }
+    home = open(workspace, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (home < 0) {
+        setup_fault("cannot open", workspace);
+        return stop("workspace");
+    }
+    plans();
+    run_cases(home);
+    close(home);
+    if (rmdir(workspace))
+        printf("KEPT %s\n", workspace);
+    for (i = 0; i < OPEN_ROWS; ++i) {
+        printf("NEEDS-REAL %s: %s\n", needs_real[i].name, needs_real[i].need);
+        ++group_of(needs_real[i].name)->open;
+    }
+    for (i = 0; i < GROUPS; ++i) {
+        printf("%s: %u ran, %u failed, %u need a real proof\n", group[i].title, group[i].ran,
+               group[i].failed, group[i].open);
+        ran += group[i].ran;
+        failed += group[i].failed;
+        open_cases += group[i].open;
+    }
+    printf("s12 refuse: %u checks, %u failed, %u need a real proof\n", ran, failed, open_cases);
+    return failed || open_cases ? 1 : 0;
+}

@@ -1,0 +1,994 @@
+/* Check one session proof file against one session statement file. The file
+   formats and the order of the checks are those of docs/SESSION.md. Each file
+   is read one time, and all checks use those bytes. The last part gives the
+   session line of build --session. */
+#define _POSIX_C_SOURCE 200809L
+#include "air_internal.h"
+#include "runtime.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+enum {
+    SV_LINK_BYTES = 72,
+    SV_STATEMENT_CAP = 88 + AIR_PUBLIC_CAP + (32 + SV_LINK_BYTES)*BUILD_SLOTS,
+    SV_PROOF_CAP = 48 + AIR_PROOF_CAP
+};
+
+typedef enum {
+    SV_OK, SV_FILE, SV_LENGTH, SV_FORMAT, SV_PLAN, SV_STATEMENT,
+    SV_LINK_MISSING, SV_LINK_WRONG, SV_LINK_UNKNOWN, SV_PROOF, SV_RECORD
+} SvCode;
+
+typedef struct { unsigned char *p; size_t n; } SvBytes;
+typedef struct { const unsigned char *p; size_t left; } SvCursor;
+
+typedef struct {
+    ZkDigest run;
+    AirStatement plan;
+    AirTags tags;
+    unsigned linked; /* bit i is set if slot i has a link */
+    AirInitial root;
+    AirSessionDigest digest; /* of all bytes of the file */
+} SvStatement;
+
+typedef struct {
+    ZkDigest session;
+    const unsigned char *bytes;
+    size_t n;
+} SvProof;
+
+typedef struct {
+    SvBytes statement_file, proof_file;
+    SvStatement statement;
+    SvProof proof;
+    AirError detail; /* AIR_OK gives null in the reply */
+} SvWork;
+
+static const char *code_text(SvCode code)
+{
+    static const char *const names[] = {
+        "OK", "SESSION_FILE", "SESSION_LENGTH", "SESSION_FORMAT", "SESSION_PLAN",
+        "SESSION_STATEMENT", "SESSION_LINK_MISSING", "SESSION_LINK_WRONG",
+        "SESSION_LINK_UNKNOWN", "SESSION_PROOF", "SESSION_RECORD"
+    };
+    return names[code];
+}
+
+/* Fill the buffer or stop at the end of the file. */
+static int read_up_to(int fd, size_t size, SvBytes *out)
+{
+    ssize_t got = 1;
+    out->p = malloc(size);
+    if (!out->p)
+        return 0;
+    while (got && out->n < size) {
+        got = read(fd, out->p + out->n, size - out->n);
+        if (got < 0 && errno != EINTR)
+            return 0;
+        out->n += got > 0 ? (size_t)got : 0;
+    }
+    return 1;
+}
+
+/* Open without waiting for a pipe writer, and test the open descriptor. The
+   byte after the cap shows that a file is too long. */
+static int read_file(const char *path, size_t cap, SvBytes *out)
+{
+    struct stat st;
+    int ok, fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && read_up_to(fd, cap + 1, out);
+    close(fd);
+    return ok;
+}
+
+static const unsigned char *take(SvCursor *c, size_t n)
+{
+    const unsigned char *field = c->p;
+    if (n > c->left)
+        return NULL;
+    c->p += n;
+    c->left -= n;
+    return field;
+}
+
+static SvCode take_word(SvCursor *c, uint32_t *out)
+{
+    const unsigned char *p = take(c, 4);
+    if (!p)
+        return SV_LENGTH;
+    *out = zk_read(p);
+    return SV_OK;
+}
+
+static SvCode take_digest(SvCursor *c, ZkDigest *out)
+{
+    const unsigned char *p = take(c, 32);
+    if (!p)
+        return SV_LENGTH;
+    memcpy(out->bytes, p, 32);
+    return SV_OK;
+}
+
+/* The magic and the version start both files. */
+static SvCode take_heading(SvCursor *c, const char *magic)
+{
+    const unsigned char *p = take(c, 8);
+    uint32_t version = 0;
+    if (!p)
+        return SV_LENGTH;
+    if (memcmp(p, magic, 8))
+        return SV_FORMAT;
+    if (take_word(c, &version))
+        return SV_LENGTH;
+    return version == 1 ? SV_OK : SV_FORMAT;
+}
+
+/* `verify ROOT` refuses a statement in air_decode or in air_shape. Use both,
+   so that the detail is the same. */
+static SvCode take_plan(SvCursor *c, AirStatement *s, AirError *detail)
+{
+    AirShape shape;
+    const unsigned char *p;
+    uint32_t n = 0;
+    if (take_word(c, &n) || n > AIR_PUBLIC_CAP)
+        return SV_LENGTH;
+    p = take(c, n);
+    if (!p)
+        return SV_LENGTH;
+    *detail = air_decode(p, n, s);
+    if (!*detail)
+        *detail = air_shape(s, &shape);
+    if (*detail)
+        return SV_PLAN;
+    return s->options.mode == AIR_DIGEST ? SV_OK : SV_FORMAT;
+}
+
+static unsigned representatives(const BuildGraph *g)
+{
+    unsigned i, n = 0;
+    for (i = 0; i < g->count; ++i)
+        n += g->key[i] == i;
+    return n;
+}
+
+/* The test of the count also keeps it in the bounds of the tag array. */
+static SvCode take_tags(SvCursor *c, const BuildGraph *g, AirTags *tags)
+{
+    uint32_t i, count = 0;
+    if (take_word(c, &count))
+        return SV_LENGTH;
+    if (!count || count > BUILD_SLOTS || count != representatives(g))
+        return SV_FORMAT;
+    if (c->left < 32*(size_t)count)
+        return SV_LENGTH;
+    tags->count = count;
+    for (i = 0; i < count; ++i)
+        take_digest(c, &tags->tag[i]);
+    return SV_OK;
+}
+
+/* All links are one field. Its full length comes before the first value. */
+static SvCode take_links(SvCursor *c, unsigned *linked)
+{
+    const unsigned char *p;
+    uint32_t i, count = 0, next = 0;
+    if (take_word(c, &count) || count > BUILD_SLOTS)
+        return SV_LENGTH;
+    p = take(c, SV_LINK_BYTES*(size_t)count);
+    if (!p)
+        return SV_LENGTH;
+    for (i = 0; i < count; ++i, p += SV_LINK_BYTES) {
+        uint32_t slot = zk_read(p), maker = zk_read(p + 68);
+        if (slot < next || slot >= BUILD_SLOTS || maker >= BUILD_SLOTS)
+            return SV_FORMAT;
+        *linked |= 1u << slot;
+        next = slot + 1;
+    }
+    return SV_OK;
+}
+
+static SvCode read_statement(const SvBytes *file, SvStatement *s, AirError *detail)
+{
+    SvCursor c = {file->p, file->n};
+    SvCode e = file->n > SV_STATEMENT_CAP ? SV_LENGTH : take_heading(&c, "KILNSES1");
+    if (!e)
+        e = take_digest(&c, &s->run);
+    if (!e)
+        e = take_plan(&c, &s->plan, detail);
+    if (!e)
+        e = take_tags(&c, &s->plan.graph, &s->tags);
+    if (!e)
+        e = take_links(&c, &s->linked);
+    if (!e)
+        e = take_digest(&c, &s->root.digest);
+    if (!e && c.left)
+        e = SV_LENGTH;
+    if (!e)
+        s->digest.digest = zk_raw_hash(file->p, (ZkLength){file->n});
+    return e;
+}
+
+static SvCode read_proof(const SvBytes *file, SvProof *proof)
+{
+    SvCursor c = {file->p, file->n};
+    uint32_t n = 0;
+    SvCode e = file->n > SV_PROOF_CAP ? SV_LENGTH : take_heading(&c, "KILNPRF1");
+    if (!e)
+        e = take_digest(&c, &proof->session);
+    if (!e)
+        e = take_word(&c, &n);
+    if (!e && (n > AIR_PROOF_CAP || n != c.left))
+        e = SV_LENGTH;
+    proof->bytes = c.p;
+    proof->n = n;
+    return e;
+}
+
+/* The S9 check permits a hit only in the slot of a representative. */
+static SvCode match_links(const SvStatement *s)
+{
+    unsigned i;
+    for (i = 0; i < BUILD_SLOTS; ++i) {
+        int hit = s->plan.options.step[i].decision == AIR_HIT;
+        int linked = s->linked >> i & 1;
+        if (hit != linked)
+            return hit ? SV_LINK_MISSING : SV_LINK_WRONG;
+    }
+    return SV_OK;
+}
+
+/* The digest in the proof file must be that of the statement bytes. Without
+   this test nothing binds the run identifier and the links to the proof. */
+static SvCode check_pair(const SvProof *p, const SvStatement *s, const char *record,
+                         AirError *detail)
+{
+    SvCode e;
+    if (memcmp(p->session.bytes, s->digest.digest.bytes, 32))
+        return SV_STATEMENT;
+    e = match_links(s);
+    if (e)
+        return e;
+    if (s->linked)
+        return SV_LINK_UNKNOWN;
+    /* Unit U5 adds the records: the makers in step 5, then steps 6 and 8. Until
+       then refuse, because no replay can be found. */
+    if (record)
+        return SV_RECORD;
+    *detail = air_verify_session(&s->plan, &s->tags, &s->digest, &s->root, p->bytes, p->n);
+    return *detail ? SV_PROOF : SV_OK;
+}
+
+static SvCode check_files(SvWork *w, const char *proof, const char *statement,
+                          const char *record)
+{
+    SvCode e;
+    if (!read_file(statement, SV_STATEMENT_CAP, &w->statement_file) ||
+        !read_file(proof, SV_PROOF_CAP, &w->proof_file))
+        return SV_FILE;
+    e = read_statement(&w->statement_file, &w->statement, &w->detail);
+    if (!e)
+        e = read_proof(&w->proof_file, &w->proof);
+    return e ? e : check_pair(&w->proof, &w->statement, record, &w->detail);
+}
+
+/* A reply that cannot be written is not an answer. */
+static int written(int status)
+{
+    return fflush(stdout) || ferror(stdout) ? 2 : status;
+}
+
+static int refused(SvCode code, AirError detail)
+{
+    const char *quote = detail ? "\"" : "";
+    printf("{\"schema\":\"kiln-verify-v1\",\"result\":\"Refused\",\"code\":\"%s\","
+           "\"detail\":%s%s%s}\n", code_text(code), quote,
+           detail ? air_error(detail) : "null", quote);
+    return written(1);
+}
+
+/* Only a statement with no link and no record directory comes here. */
+static int accepted(const SvStatement *s)
+{
+    Digest run, session;
+    air_hex(s->run, &run);
+    air_hex(s->digest.digest, &session);
+    printf("{\"schema\":\"kiln-verify-v1\",\"result\":\"Accepted\",\"run\":\"%s\","
+           "\"session\":\"%s\",\"record\":\"Unchecked\",\"links\":0}\n",
+           run.hex, session.hex);
+    return written(0);
+}
+
+int air_verify_files(const char *proof, const char *statement, const char *record)
+{
+    SvWork *w = calloc(1, sizeof(*w));
+    SvCode e;
+    int status;
+    if (!w)
+        return refused(SV_FILE, AIR_OK);
+    e = check_files(w, proof, statement, record);
+    status = e ? refused(e, w->detail) : accepted(&w->statement);
+    free(w->statement_file.p);
+    free(w->proof_file.p);
+    free(w);
+    return status;
+}
+
+/* The inventory must have one place for each cache slot of the relation. */
+typedef char SessionSlots[(int)CACHE_LIST == (int)AIR_CACHE_SLOTS ? 1 : -1];
+
+struct SessionWork {
+    ZkDigest run;    /* the run identifier */
+    int listed;      /* 1 if the inventory is complete */
+    CacheList cache; /* the eligible entries before the run */
+};
+
+/* The reasons in the order of the table in docs/SESSION.md. */
+typedef enum {
+    NP_FAILED, NP_INTERRUPTED, NP_SOURCES, NP_ENTRIES, NP_ROWS, NP_CANDIDATE,
+    NP_LINK, NP_PROVER, NP_STOPPED, NP_STORE,
+    NP_NONE /* there is a proof, so it has no name */
+} NoProof;
+
+static const char *reason_text(NoProof reason)
+{
+    static const char *const names[] = {
+        "RunFailed", "RunInterrupted", "SourceLimit", "EntryLimit", "RowLimit",
+        "CandidateAbsent", "LinkMissing", "ProverFault", "ProofInterrupted", "StoreFault"
+    };
+    return names[reason];
+}
+
+static const char random_source[] = "/dev/urandom";
+
+static void wipe(void *data, size_t n)
+{
+    volatile unsigned char *p = data;
+    size_t i;
+    for (i = 0; i < n; ++i)
+        p[i] = 0;
+}
+
+/* All bytes come from the source, or the result is 0. No copy stays. */
+static int random_from(const char *source, void *out, size_t n)
+{
+    SvBytes b = {NULL, 0};
+    int ok, fd = open(source, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    ok = read_up_to(fd, n, &b) && b.n == n;
+    if (ok)
+        memcpy(out, b.p, n);
+    if (b.p)
+        wipe(b.p, b.n);
+    free(b.p);
+    close(fd);
+    return ok;
+}
+
+/* The identifier has all 32 bytes from the system source, or there is none. */
+static int random_run(ZkDigest *run)
+{
+    return random_from(random_source, run->bytes, sizeof(run->bytes));
+}
+
+/* The identifier comes first, so its fault changes nothing in the tree. */
+SessionWork *session_begin(BuildTree *tree, const RunOptions *o, FsCode *recovery)
+{
+    SessionWork *w = calloc(1, sizeof(*w));
+    FsCode inventory = FS_OK;
+    if (w && !random_run(&w->run)) {
+        fputs("langc: IO: cannot read the system random source\n", stderr);
+        free(w);
+        return NULL;
+    }
+    /* The runner reports a stop or a recovery fault in the build reply.
+       Only a failed inventory read is a host error here. */
+    *recovery = w && !*o->stop ? cache_recover(tree) : FS_OK;
+    if (w && *recovery == FS_OK && !*o->stop) {
+        inventory = cache_list(tree, o->stop, &w->cache);
+        w->listed = inventory == FS_OK && !*o->stop;
+    }
+    if (!w || inventory != FS_OK) {
+        puts("{\"schema\":\"kiln-host-v1\",\"error\":\"Io\"}");
+        free(w);
+        return NULL;
+    }
+    return w;
+}
+
+/* air_index can stop at another fault before it counts the sources. */
+static int sources_over(const BuildGraph *g)
+{
+    const Location *seen[AIR_SOURCES_MAX];
+    unsigned i, j, k, n = 0;
+    for (i = 0; i < g->count; ++i) {
+        const BuildCmd *c = &g->rule[i].cmd;
+        if (g->key[i] != i)
+            continue;
+        for (j = 0; j < c->argc; ++j) {
+            const BuildArg *a = &c->args[j];
+            if (!build_read(a->kind) || !a->loc.source)
+                continue;
+            for (k = 0; k < n; ++k)
+                if (same_location(seen[k], &a->loc))
+                    break;
+            if (k < n)
+                continue;
+            if (n == AIR_SOURCES_MAX)
+                return 1;
+            seen[n++] = &a->loc;
+        }
+    }
+    return 0;
+}
+
+typedef struct {
+    AirStatement statement;
+    AirTags tags;
+    AirCircuit circuit;
+} RowCount;
+
+/* The layout of the prover gives the count, with the rows of the tags. Only the
+   graph decides it, so each action can have the decision AIR_RUN. A hash message
+   that is too long has the same code as too many rows, but a row is free then. */
+static AirError session_rows(const BuildGraph *g, int *over)
+{
+    RowCount *r = calloc(1, sizeof(*r));
+    AirError e;
+    unsigned i;
+    if (!r)
+        return AIR_MEMORY;
+    r->statement.graph = *g;
+    for (i = 0; i < g->count; ++i)
+        if (g->key[i] == i)
+            r->statement.options.step[i].decision = AIR_RUN;
+    r->tags.count = representatives(g);
+    e = air_compile_session(&r->statement, &r->tags, &r->circuit);
+    *over = e == AIR_LIMIT && r->circuit.shape.used == AIR_ROWS_MAX;
+    free(r);
+    return e;
+}
+
+static int candidate_absent(const BuildGraph *g, const LiveRun *run)
+{
+    unsigned i;
+    for (i = 0; i < g->count; ++i)
+        if (g->key[i] == i && (run->step[i].row.candidates & ~run->step[i].row.available))
+            return 1;
+    return 0;
+}
+
+/* No link entry is written or read yet, so each hit has none. */
+static int link_missing(const BuildGraph *g, const LiveRun *run)
+{
+    unsigned i;
+    for (i = 0; i < g->count; ++i)
+        if (g->key[i] == i && (run->hits >> i & 1))
+            return 1;
+    return 0;
+}
+
+/* A file has one digest in a run. Two different ones are a fault. */
+static AirError put_digest(AirFile *file, const Digest *text)
+{
+    ZkDigest d;
+    if (!air_from_hex(text, &d))
+        return AIR_FILE;
+    if (file->n && memcmp(file->bytes, d.bytes, sizeof(d.bytes)))
+        return AIR_WITNESS;
+    file->n = sizeof(d.bytes);
+    memcpy(file->bytes, d.bytes, sizeof(d.bytes));
+    return AIR_OK;
+}
+
+static AirError witness_row(const BuildGraph *g, const AirFiles *index,
+                            const ActionRecord *row, unsigned i, AirWitness *w)
+{
+    AirError e = AIR_OK;
+    unsigned j;
+    if (row->inputs > BUILD_ARGS || row->count != g->rule[i].count)
+        return AIR_WITNESS;
+    for (j = 0; !e && j < row->inputs; ++j) {
+        const Artifact *read = &row->reads[j];
+        int k;
+        if (!read->loc.source || !(row->available >> j & 1))
+            continue;
+        k = air_locate(g, index, &read->loc);
+        e = k < 0 ? AIR_PLAN : put_digest(&w->file[k], &read->digest);
+    }
+    for (j = 0; !e && j < row->count; ++j)
+        e = put_digest(&w->file[index->output[i]+j], &row->outputs[j].digest);
+    return e;
+}
+
+/* The files have the mode AIR_DIGEST. A file without a digest is a fault. */
+static AirError witness_files(const LiveRun *run, AirWitness *w)
+{
+    const BuildGraph *g = &w->graph;
+    AirFiles *index = calloc(1, sizeof(*index));
+    AirError e;
+    unsigned i;
+    if (!index)
+        return AIR_MEMORY;
+    e = air_index(&w->graph, index);
+    for (i = 0; !e && i < g->count; ++i) {
+        const ActionRecord *row = live_outputs(g, run, i);
+        if (g->key[i] == i)
+            e = row ? witness_row(g, index, row, i, w) : AIR_WITNESS;
+    }
+    for (i = 0; !e && i < index->files; ++i)
+        if (w->file[i].n != sizeof(ZkDigest))
+            e = AIR_FILE;
+    free(index);
+    return e;
+}
+
+/* All entries go in, in the order of the list. */
+static AirError witness_cache(const CacheList *cache, AirWitness *w)
+{
+    unsigned i, j;
+    for (i = 0; i < cache->count; ++i) {
+        const CacheEntry *from = &cache->entry[i];
+        ZkDigest key, files[BUILD_OUTPUTS];
+        if (from->count > BUILD_OUTPUTS || !air_from_hex(&from->key, &key) ||
+            !air_from_hex(&from->snapshot, &w->cache[i].snapshot))
+            return AIR_WITNESS;
+        for (j = 0; j < from->count; ++j)
+            if (!air_from_hex(&from->output[j], &files[j]))
+                return AIR_WITNESS;
+        air_binding(&key, files, from->count, &w->cache[i].binding);
+        w->cache[i].valid = 1;
+    }
+    return AIR_OK;
+}
+
+/* A hit stays a hit, also with the option repeat. */
+static AirError witness_choices(const BuildGraph *g, const LiveRun *run,
+                                const RunOptions *o, AirOptions *choices)
+{
+    unsigned i;
+    choices->mode = AIR_DIGEST;
+    choices->force = o->force != 0;
+    choices->repeat = o->repeat != 0;
+    for (i = 0; i < g->count; ++i) {
+        if (g->key[i] != i)
+            continue;
+        if (!((run->hits ^ run->executed) >> i & 1))
+            return AIR_OUTCOME;
+        choices->step[i].found = run->step[i].row.found;
+        choices->step[i].decision = run->hits >> i & 1 ? AIR_HIT :
+                                    o->repeat ? AIR_REPEAT : AIR_RUN;
+    }
+    return AIR_OK;
+}
+
+/* Fill the private input of the relation from a finished run. The blinders stay
+   zero. A list with too many entries is refused before the first write. */
+static AirError session_witness(const BuildGraph *g, const LiveRun *run,
+                                const CacheList *cache, const RunOptions *o,
+                                AirOptions *choices, AirWitness *w)
+{
+    AirError e;
+    if (cache->count > AIR_CACHE_SLOTS)
+        return AIR_LIMIT;
+    memset(w, 0, sizeof(*w));
+    memset(choices, 0, sizeof(*choices));
+    w->graph = *g;
+    memcpy(w->visits, run->visits, sizeof(w->visits));
+    e = witness_files(run, w);
+    if (!e)
+        e = witness_cache(cache, w);
+    if (!e)
+        e = witness_choices(&w->graph, run, o, choices);
+    return e;
+}
+
+/* A hit needs its own entry, with the same snapshot and the same outputs. */
+static int hit_entry(const AirWitness *w, const AirReceipt *r, unsigned i)
+{
+    unsigned j;
+    for (j = 0; j < AIR_CACHE_SLOTS; ++j)
+        if (w->cache[j].valid &&
+            !memcmp(&w->cache[j].snapshot, &r->snapshot[i], sizeof(ZkDigest)) &&
+            !memcmp(&w->cache[j].binding, &r->binding[i], sizeof(ZkDigest)))
+            return 1;
+    return 0;
+}
+
+static int row_agrees(const ActionRecord *row, const AirReceipt *r, unsigned i)
+{
+    Digest key, snapshot;
+    air_hex(r->key[i], &key);
+    air_hex(r->snapshot[i], &snapshot);
+    return !strcmp(key.hex, row->key.hex) && !strcmp(snapshot.hex, row->snapshot.hex);
+}
+
+/* Commit to the witness. The keys and the snapshots must be those of the run.
+   After a fault the caller must not use the statement. */
+static AirError session_commit(const BuildGraph *g, const LiveRun *run,
+                               const AirOptions *choices, const AirWitness *w,
+                               AirStatement *s, AirReceipt *r)
+{
+    AirError e = air_commit(w, choices, s, r);
+    unsigned i;
+    for (i = 0; !e && i < g->count; ++i) {
+        if (g->key[i] != i)
+            continue;
+        if (!row_agrees(&run->step[i].row, r, i) ||
+            (choices->step[i].decision == AIR_HIT && !hit_entry(w, r, i)))
+            e = AIR_WITNESS;
+    }
+    return e;
+}
+
+/* The statement file and the proof of one run, in memory. No secret is here. */
+typedef struct {
+    SvBytes statement;
+    AirProof proof;
+    AirInitial root;
+    AirSessionDigest digest;
+    volatile sig_atomic_t *stop;
+    int stopped; /* the proof ended only because of an interrupt */
+} SessionProof;
+
+/* All that the prover needs. It has the secrets, so clear it before free. */
+typedef struct {
+    AirOptions choices;
+    AirWitness witness;
+    AirStatement statement;
+    AirReceipt receipt;
+    AirBlinders links;
+    AirTags tags;
+    AirWork work;
+} SessionDraft;
+
+/* Fresh secrets for one proof: the four blinders of S9 and one for each tag. */
+static AirError draw_secrets(const char *source, SessionDraft *d)
+{
+    d->links.count = representatives(&d->witness.graph);
+    return random_from(source, d->witness.blind, sizeof(d->witness.blind)) &&
+           random_from(source, d->links.blind, d->links.count*sizeof(d->links.blind[0])) ?
+           AIR_OK : AIR_ENTROPY;
+}
+
+/* Tag k belongs to representative k in slot order, not to slot k. */
+static void session_tags(const BuildGraph *g, const AirReceipt *r, const AirBlinders *links,
+                         AirTags *tags)
+{
+    unsigned i, k = 0;
+    for (i = 0; i < g->count; ++i)
+        if (g->key[i] == i) {
+            air_link_tag(&links->blind[k], &r->binding[i], &tags->tag[k]);
+            ++k;
+        }
+    tags->count = k;
+}
+
+static unsigned char *add_bytes(unsigned char *p, const void *from, size_t n)
+{
+    memcpy(p, from, n);
+    return p + n;
+}
+
+static unsigned char *add_word(unsigned char *p, uint32_t n)
+{
+    zk_word(p, n);
+    return p + 4;
+}
+
+/* The whole file with no link. The main root, the last 32 bytes, stays zero. */
+static AirError statement_bytes(const ZkDigest *run, const SessionDraft *d, SvBytes *out)
+{
+    unsigned char *p = calloc(1, SV_STATEMENT_CAP);
+    size_t n = 0;
+    AirError e;
+    out->p = p;
+    if (!p)
+        return AIR_MEMORY;
+    p = add_word(add_bytes(p, "KILNSES1", 8), 1);
+    p = add_bytes(p, run->bytes, sizeof(run->bytes));
+    e = air_encode(&d->statement, p + 4, AIR_PUBLIC_CAP, &n);
+    if (e)
+        return e;
+    p = add_word(p, (uint32_t)n) + n;
+    p = add_word(p, d->tags.count);
+    p = add_bytes(p, d->tags.tag, d->tags.count*sizeof(d->tags.tag[0]));
+    p = add_word(p, 0) + 32;
+    out->n = (size_t)(p - out->p);
+    return AIR_OK;
+}
+
+static int stop_asked(SessionProof *made)
+{
+    made->stopped = *made->stop != 0;
+    return made->stopped;
+}
+
+/* The prover calls this one time with its main root. The file is complete then.
+   The digest comes from the reader of `verify`, so a file that `verify` refuses
+   ends the proof here. */
+static AirError seal_statement(void *context, const AirInitial *first, AirSessionDigest *session)
+{
+    SessionProof *made = context;
+    SvStatement *s;
+    AirError detail = AIR_OK;
+    SvCode e;
+    if (stop_asked(made))
+        return AIR_ARGUMENT;
+    s = calloc(1, sizeof(*s));
+    if (!s)
+        return AIR_MEMORY;
+    memcpy(made->statement.p + made->statement.n - 32, first->digest.bytes, 32);
+    e = read_statement(&made->statement, s, &detail);
+    made->digest = s->digest;
+    *session = s->digest;
+    free(s);
+    return e ? AIR_FORMAT : AIR_OK;
+}
+
+/* Without a complete inventory there is no proof. The commitments use the
+   blinders, so the secrets come before them. */
+static AirError prove_draft(const SessionWork *w, const BuildGraph *g, const LiveRun *run,
+                            const RunOptions *o, SessionDraft *d, SessionProof *made)
+{
+    AirError e = w->listed ? session_witness(g, run, &w->cache, o, &d->choices, &d->witness) :
+                             AIR_WITNESS;
+    if (!e)
+        e = draw_secrets(random_source, d);
+    if (!e)
+        e = session_commit(g, run, &d->choices, &d->witness, &d->statement, &d->receipt);
+    if (!e) {
+        session_tags(g, &d->receipt, &d->links, &d->tags);
+        e = statement_bytes(&w->run, d, &made->statement);
+    }
+    if (!e && stop_asked(made))
+        e = AIR_ARGUMENT;
+    if (!e)
+        e = air_prove_session(&d->statement, &d->witness, &d->tags, &d->links, seal_statement,
+                              made, &made->root, &made->proof, &d->work);
+    if (!e)
+        e = air_verify_session(&d->statement, &d->tags, &made->digest, &made->root,
+                               made->proof.data, made->proof.n);
+    return e;
+}
+
+static void drop_proof(SessionProof *made)
+{
+    free(made->statement.p);
+    free(made->proof.data);
+    memset(&made->statement, 0, sizeof(made->statement));
+    memset(&made->proof, 0, sizeof(made->proof));
+}
+
+/* After a fault there is no statement and no proof. The mark of an interrupt
+   stays. */
+static AirError session_prove(const SessionWork *w, const BuildGraph *g, const LiveRun *run,
+                              const RunOptions *o, SessionProof *made)
+{
+    SessionDraft *d = calloc(1, sizeof(*d));
+    AirError e = AIR_MEMORY;
+    memset(made, 0, sizeof(*made));
+    made->stop = o->stop;
+    if (d) {
+        e = prove_draft(w, g, run, o, d, made);
+        wipe(d, sizeof(*d));
+    }
+    free(d);
+    if (e)
+        drop_proof(made);
+    return e;
+}
+
+/* One file of a session, in at most two parts. MASK is the one from before the
+   store. */
+typedef struct {
+    const unsigned char *head;
+    size_t head_n;
+    const unsigned char *body;
+    size_t body_n;
+    volatile sig_atomic_t *stop;
+    const sigset_t *mask;
+} SessionFile;
+
+/* The handler cannot set the mark while the store holds SIGINT, so an interrupt
+   that waits counts too. But if SIGINT was blocked before the store, the handler
+   does not run after it, and such an interrupt does not count. */
+static int stop_held(const SessionFile *f)
+{
+    sigset_t waits;
+    sigemptyset(&waits);
+    sigpending(&waits);
+    return *f->stop || (sigismember(&waits, SIGINT) == 1 && !sigismember(f->mask, SIGINT));
+}
+
+/* The last stop test is when all bytes are on the disk. A later interrupt
+   counts as one after the rename. */
+static FsCode session_writer(int fd, void *arg)
+{
+    const SessionFile *f = arg;
+    FsCode code = fs_bytes(fd, f->head, f->head_n);
+    if (code == FS_OK)
+        code = fs_bytes(fd, f->body, f->body_n);
+    if (code == FS_OK && fsync(fd))
+        code = FS_IO;
+    return code == FS_OK && stop_held(f) ? FS_IO : code;
+}
+
+static FsCode session_file(int state, const char *name)
+{
+    int fd;
+    FsCode code = fs_file(state, name, &fd);
+    if (code == FS_OK)
+        close(fd);
+    return code;
+}
+
+/* The state of the process before the store of a session. */
+typedef struct {
+    sigset_t mask;
+    struct sigaction size;
+} SignalHold;
+
+/* Block each signal that can end the process between the two files. The first
+   four below come from a fault of the program, and POSIX gives no result for
+   them when they are blocked. SIGXFSZ is ignored, so that a write above the file
+   size limit gives a fault and the command goes on. */
+static void hold_signals(SignalHold *old)
+{
+    struct sigaction ignore = {0};
+    sigset_t held;
+    ignore.sa_handler = SIG_IGN;
+    sigemptyset(&ignore.sa_mask);
+    sigaction(SIGXFSZ, &ignore, &old->size);
+    sigfillset(&held);
+    sigdelset(&held, SIGFPE);
+    sigdelset(&held, SIGILL);
+    sigdelset(&held, SIGSEGV);
+    sigdelset(&held, SIGBUS);
+    sigdelset(&held, SIGXFSZ);
+    sigprocmask(SIG_BLOCK, &held, &old->mask);
+}
+
+/* The action comes first, because the handlers of the signals that wait run when
+   the mask comes back. */
+static void release_signals(const SignalHold *old)
+{
+    sigaction(SIGXFSZ, &old->size, NULL);
+    sigprocmask(SIG_SETMASK, &old->mask, NULL);
+}
+
+/* The caller holds the writer lock. Check both names before writing either
+   file. Then a proof present after a late fault came from this store. */
+static int store_session(int state, const Digest *id, const SessionProof *made)
+{
+    SignalHold old;
+    char statement[96], proof[96];
+    unsigned char head[48], *p = head;
+    SessionFile s = {NULL, 0, made->statement.p, made->statement.n, made->stop, &old.mask};
+    SessionFile b = {head, sizeof(head), made->proof.data, made->proof.n, made->stop, &old.mask};
+    int ok;
+    p = add_word(add_bytes(p, "KILNPRF1", 8), 1);
+    p = add_bytes(p, made->digest.digest.bytes, 32);
+    add_word(p, (uint32_t)made->proof.n);
+    snprintf(statement, sizeof(statement), "sessions/%s.statement", id->hex);
+    snprintf(proof, sizeof(proof), "sessions/%s.proof", id->hex);
+    if (session_file(state, statement) != FS_NOT_FOUND ||
+        session_file(state, proof) != FS_NOT_FOUND)
+        return 0;
+    hold_signals(&old);
+    ok = fs_atomic(state, statement, 0600, session_writer, &s) == FS_OK &&
+         (fs_atomic(state, proof, 0600, session_writer, &b) == FS_OK ||
+          session_file(state, proof) == FS_OK);
+    if (!ok)
+        fs_remove(state, statement);
+    release_signals(&old);
+    return ok;
+}
+
+/* An interrupt ends a write that waits, and then its bytes are lost. So the
+   handler runs after the flush. */
+void reply_begin(sigset_t *old)
+{
+    sigset_t held;
+    sigemptyset(&held);
+    sigaddset(&held, SIGINT);
+    sigprocmask(SIG_BLOCK, &held, old);
+}
+
+/* A fault of the flush sets the mark of stdout, so it is not lost here. */
+void reply_end(const sigset_t *old)
+{
+    fflush(stdout);
+    sigprocmask(SIG_SETMASK, old, NULL);
+}
+
+/* A reader gets the build reply before the proof, which takes minutes. Without
+   that reply there is no proof. A flush with a fault sets the mark of stdout, so
+   the mark shows each fault of that reply. */
+static NoProof make_session(const SessionWork *w, const BuildTree *tree, const BuildGraph *g,
+                            const LiveRun *run, const RunOptions *o, const Digest *id,
+                            SessionProof *made, AirError *fault)
+{
+    if (!ferror(stdout)) {
+        *fault = session_prove(w, g, run, o, made);
+        if (made->stopped)
+            return NP_STOPPED;
+        if (*fault)
+            return NP_PROVER;
+        if (store_session(tree->state, id, made))
+            return NP_NONE;
+    }
+    return *o->stop ? NP_STOPPED : NP_STORE;
+}
+
+/* Test the reasons in the order of the table. Without a complete inventory
+   there can be no proof. */
+static NoProof no_proof(const SessionWork *w, const BuildGraph *g, const LiveRun *run,
+                        AirError *fault)
+{
+    int over = 0;
+    if (run->status == RUN_INTERRUPT)
+        return NP_INTERRUPTED;
+    if (run->status != RUN_OK)
+        return NP_FAILED;
+    if (sources_over(g))
+        return NP_SOURCES;
+    if (w->cache.count > CACHE_LIST)
+        return NP_ENTRIES;
+    *fault = session_rows(g, &over);
+    if (over)
+        return NP_ROWS;
+    if (candidate_absent(g, run))
+        return NP_CANDIDATE;
+    if (link_missing(g, run))
+        return NP_LINK;
+    if (!*fault && !w->listed)
+        *fault = AIR_WITNESS;
+    return *fault ? NP_PROVER : NP_NONE;
+}
+
+static void print_reason(const Digest *id, NoProof reason, const char *detail)
+{
+    const char *quote = detail ? "\"" : "";
+    printf("{\"schema\":\"kiln-session-v1\",\"run\":\"%s\",\"result\":\"NoProof\","
+           "\"reason\":\"%s\",\"detail\":%s%s%s}\n", id->hex, reason_text(reason),
+           quote, detail ? detail : "null", quote);
+}
+
+/* On a terminal stdio writes the line at its end, before the flush. So the
+   block starts before the first print call. main.c reports a fault of stdout. */
+int session_end(SessionWork *w, BuildTree *tree, const BuildGraph *g, const RunOptions *o,
+                const LiveRun *run, const char *status)
+{
+    sigset_t old;
+    SessionProof made = {0};
+    AirError fault = AIR_OK;
+    NoProof reason = no_proof(w, g, run, &fault);
+    Digest id, digest;
+    air_hex(w->run, &id);
+    if (reason == NP_NONE)
+        reason = make_session(w, tree, g, run, o, &id, &made, &fault);
+    reply_begin(&old);
+    if (reason == NP_NONE) {
+        air_hex(made.digest.digest, &digest);
+        printf("{\"schema\":\"kiln-session-v1\",\"run\":\"%s\",\"result\":\"Proof\","
+               "\"session\":\"%s\"}\n", id.hex, digest.hex);
+    } else {
+        print_reason(&id, reason, reason == NP_FAILED ? status :
+                                  reason == NP_PROVER ? air_error(fault) : NULL);
+    }
+    reply_end(&old);
+    drop_proof(&made);
+    free(w);
+    return reason == NP_NONE ? 0 :
+           reason == NP_INTERRUPTED || reason == NP_STOPPED ? 130 : 1;
+}

@@ -71,6 +71,20 @@ static ZkDigest binding(ZkDigest key, const ZkDigest *files, unsigned count)
     return close_message(&a);
 }
 
+void air_binding(const ZkDigest *key, const ZkDigest *files, unsigned count, ZkDigest *out)
+{
+    *out = binding(*key, files, count);
+}
+
+void air_link_tag(const ZkDigest *blinder, const ZkDigest *binding, ZkDigest *tag)
+{
+    Message a;
+    begin(&a, "K12T");
+    push(&a, *blinder);
+    push(&a, *binding);
+    *tag = close_message(&a);
+}
+
 AirError air_commit(const AirWitness *w, const AirOptions *o,
                     AirStatement *out, AirReceipt *receipt)
 {

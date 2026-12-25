@@ -330,6 +330,37 @@ static void compare(Layout *p, unsigned entry, unsigned other, int duplicate)
     }
 }
 
+static unsigned representatives(const BuildGraph *g)
+{
+    unsigned i, n = 0;
+    for (i = 0; i < g->count; ++i)
+        n += g->key[i] == i;
+    return n;
+}
+
+/* All blinder rows come first. A blinder row has arg 1 or more, because
+   arg 0 is the row of the S9 blinders. Tag n opens binding n in slot order. */
+static void link_tags(Layout *p, const AirTags *tags)
+{
+    AirCircuit *c = p->c;
+    const BuildGraph *g = &c->public.graph;
+    unsigned i, n = 0, first = c->shape.used;
+    for (i = 0; i < tags->count && !p->error; i += AIR_LINK_BLINDS) {
+        unsigned k = append(p, AIR_RANDOM);
+        if (!p->error)
+            c->row[k].arg = 1 + i/AIR_LINK_BLINDS;
+    }
+    for (i = 0; i < g->count && !p->error; ++i) {
+        if (g->key[i] != i)
+            continue;
+        bytes(p, "K12T", 4);
+        read_range(p, first + n/AIR_LINK_BLINDS, 32*(n%AIR_LINK_BLINDS), 32);
+        digest(p, c->binding[i]);
+        hash_message(p, &tags->tag[n], BUILD_SLOTS, 0);
+        ++n;
+    }
+}
+
 static AirError weights(AirCircuit *c)
 {
     unsigned i, j;
@@ -354,6 +385,12 @@ static AirError weights(AirCircuit *c)
 
 AirError air_compile(const AirStatement *s, AirCircuit *c)
 {
+    return air_compile_session(s, NULL, c);
+}
+
+/* With no tags the circuit is that of S9. */
+AirError air_compile_session(const AirStatement *s, const AirTags *tags, AirCircuit *c)
+{
     Layout p = {0};
     unsigned i, j;
     BuildGraph *g;
@@ -368,6 +405,9 @@ AirError air_compile(const AirStatement *s, AirCircuit *c)
         p.error = air_options(g, &s->options);
     if (p.error)
         return p.error;
+    if (tags && tags->count != representatives(g))
+        return AIR_PLAN;
+    c->tags = tags ? tags->count : 0;
     append(&p, AIR_RANDOM);
     for (i = 0; i < AIR_CACHE_SLOTS; ++i)
         append(&p, AIR_ENTRY);
@@ -398,6 +438,8 @@ AirError air_compile(const AirStatement *s, AirCircuit *c)
             c->row[k].last = i+1 == 2*c->index.jobs;
         }
     }
+    if (tags)
+        link_tags(&p, tags);
     if (p.error)
         return p.error;
     p.error = weights(c);

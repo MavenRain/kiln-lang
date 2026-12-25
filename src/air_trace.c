@@ -184,8 +184,27 @@ AirError air_match_plan(const AirStatement *s, BuildGraph *g, AirFiles *index)
     return AIR_OK;
 }
 
+/* Row group 0 has the S9 blinders. The groups after it have the link
+   blinders, four in each row. NULL is a free cell, which stays zero. */
+static const ZkDigest *blinder(const AirWitness *w, const AirBlinders *links,
+                               unsigned group, unsigned j)
+{
+    unsigned i;
+    if (!group)
+        return &w->blind[j];
+    i = AIR_LINK_BLINDS*(group-1) + j;
+    return i < links->count ? &links->blind[i] : NULL;
+}
+
 AirError air_trace_work(const AirCircuit *c, const AirWitness *w, AirMain *all,
                         AirTraceWork *work)
+{
+    return air_trace_session(c, w, NULL, all, work);
+}
+
+/* links is NULL only for a circuit with no tags. */
+AirError air_trace_session(const AirCircuit *c, const AirWitness *w,
+                           const AirBlinders *links, AirMain *all, AirTraceWork *work)
 {
     BuildGraph g;
     AirFiles index;
@@ -195,6 +214,8 @@ AirError air_trace_work(const AirCircuit *c, const AirWitness *w, AirMain *all,
     if (!c || !w || !all || !work)
         return AIR_ARGUMENT;
     *work = (AirTraceWork){0};
+    if (c->tags != (links ? links->count : 0))
+        return AIR_PLAN;
     g = w->graph;
     if (air_match_plan(&c->public, &g, &index) ||
         !memchr(w->visits, 0, sizeof(w->visits)) ||
@@ -208,8 +229,11 @@ AirError air_trace_work(const AirCircuit *c, const AirWitness *w, AirMain *all,
         case AIR_PAD:
             break;
         case AIR_RANDOM:
-            for (j = 0; j < 4; ++j)
-                store_bytes(row->x+256*j, w->blind[j].bytes, 32);
+            for (j = 0; j < 4; ++j) {
+                const ZkDigest *b = blinder(w, links, r->arg, j);
+                if (b)
+                    store_bytes(row->x+256*j, b->bytes, 32);
+            }
             break;
         case AIR_ENTRY: {
             const AirEntry *entry = &w->cache[i-AIR_RECORD];

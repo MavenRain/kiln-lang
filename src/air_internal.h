@@ -35,6 +35,7 @@ typedef struct {
     AirShape shape;
     unsigned command[BUILD_SLOTS], key[BUILD_SLOTS], binding[BUILD_SLOTS];
     unsigned plan, source, cache, output;
+    unsigned tags; /* 0 for S9 */
     AirRow row[AIR_ROWS_MAX];
 } AirCircuit;
 typedef struct {
@@ -117,5 +118,38 @@ unsigned air_width(unsigned tree);
 void air_serialize(unsigned tree, const void *values, unsigned char *bytes);
 AirError air_read_public(AirStatement *s);
 int air_refuse(AirError e);
+
+/* The session relation. Entry i of the tags and of the blinders is
+   representative i in slot order. It is not slot i. */
+enum { AIR_LINK_BLINDS = 4, AIR_LINK_BYTES = 68, AIR_LINK_ROWS = 26 };
+typedef struct { unsigned count; ZkDigest tag[BUILD_SLOTS]; } AirTags;
+typedef struct { unsigned count; ZkDigest blind[BUILD_SLOTS]; } AirBlinders;
+typedef struct { ZkDigest digest; } AirSessionDigest;
+
+/* The output binding B of S9, from the key and the digests of the outputs. */
+void air_binding(const ZkDigest *key, const ZkDigest *files, unsigned count, ZkDigest *out);
+void air_link_tag(const ZkDigest *blinder, const ZkDigest *binding, ZkDigest *tag);
+AirError air_compile_session(const AirStatement *s, const AirTags *tags, AirCircuit *c);
+AirError air_trace_session(const AirCircuit *c, const AirWitness *w,
+                           const AirBlinders *links, AirMain *rows, AirTraceWork *work);
+void air_session_header(unsigned char out[32], const AirShape *s);
+void air_session_begin(const AirShape *s, const unsigned char header[32],
+                       const AirSessionDigest *session, const ZkDigest *first,
+                       AirTranscript *out);
+
+/* The session digest covers the main root. So the prover commits the main
+   rows, gives the root to this function one time and gets the digest. An
+   error from the function ends the proof and comes back unchanged. */
+typedef AirError (*AirDigestOf)(void *context, const AirInitial *first,
+                                AirSessionDigest *session);
+AirError air_prove_session(const AirStatement *s, const AirWitness *w,
+                           const AirTags *tags, const AirBlinders *links,
+                           AirDigestOf digest, void *context,
+                           AirInitial *first, AirProof *out, AirWork *work);
+/* The caller must know that the digest covers the statement, the tags and
+   the main root. This function does not calculate the digest. */
+AirError air_verify_session(const AirStatement *s, const AirTags *tags,
+                            const AirSessionDigest *session, const AirInitial *first,
+                            const unsigned char *data, size_t n);
 
 #endif

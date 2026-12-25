@@ -4,6 +4,7 @@
 #define _DARWIN_C_SOURCE
 #include "runtime.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -246,6 +247,98 @@ int cache_find(BuildTree *tree, const ActionRecord *probe, ActionRecord *hit)
     *hit = j.row;
     return 1;
 }
+
+#ifndef KILN_NATIVE
+/* Some volumes ignore case. There, cache_find also finds a record whose
+   file name has capitals. Give the key in small letters. */
+static int named_key(const char *file, Digest *key)
+{
+    unsigned i;
+    for (i = 0; i + 1 < sizeof(key->hex) && file[i]; ++i) {
+        char c = file[i];
+        key->hex[i] = c >= 'A' && c <= 'F' ? (char)(c - 'A' + 'a') : c;
+    }
+    key->hex[i] = 0;
+    return !file[i] && hex(key->hex);
+}
+
+/* Let cache_find decide, so that a run and its inventory have one rule.
+   Two records can have one snapshot, and only the record that the set
+   names can be found. Compare the key of the hit for this reason. */
+static int eligible(BuildTree *tree, const char *file, ActionRecord *hit)
+{
+    Journal j;
+    Digest key;
+    char name[FS_PATH];
+    if (!named_key(file, &key))
+        return 0;
+    snprintf(name, sizeof(name), "actions/%s", key.hex);
+    return load(tree->state, name, &j) == FS_OK && !strcmp(j.row.key.hex, key.hex) &&
+           cache_find(tree, &j.row, hit) && !strcmp(hit->key.hex, key.hex);
+}
+
+/* Where case counts, one record can have two names. Count it one time. */
+static int listed(const CacheList *list, const ActionRecord *r)
+{
+    unsigned i;
+    for (i = 0; i < list->count && i < CACHE_LIST; ++i)
+        if (!strcmp(list->entry[i].key.hex, r->key.hex))
+            return 1;
+    return 0;
+}
+
+/* Count an entry that has no place. The caller must see that the list
+   is not complete. */
+static void list_entry(CacheList *list, const ActionRecord *r)
+{
+    if (list->count < CACHE_LIST) {
+        CacheEntry *e = &list->entry[list->count];
+        unsigned i;
+        e->key = r->key;
+        e->snapshot = r->snapshot;
+        e->count = r->count;
+        for (i = 0; i < r->count; ++i)
+            e->output[i] = r->outputs[i].digest;
+    }
+    ++list->count;
+}
+
+/* A fault is not an empty inventory. The caller then starts no run.
+   After a stop, the run that follows reports the interrupt. */
+FsCode cache_list(BuildTree *tree, volatile sig_atomic_t *stop, CacheList *list)
+{
+    DIR *stream;
+    FsCode code;
+    int fd;
+    list->count = 0;
+    if (tree->state < 0)
+        return FS_OK;
+    code = fs_directory(tree->state, "actions", 0, &fd);
+    if (code != FS_OK)
+        return code == FS_NOT_FOUND ? FS_OK : code;
+    stream = fdopendir(fd);
+    if (!stream) {
+        close(fd);
+        return FS_IO;
+    }
+    while (list->count <= CACHE_LIST && !(stop && *stop)) {
+        ActionRecord hit;
+        struct dirent *p;
+        errno = 0;
+        p = readdir(stream);
+        if (!p) {
+            if (errno)
+                code = fs_error(errno);
+            break;
+        }
+        if (eligible(tree, p->d_name, &hit) && !listed(list, &hit))
+            list_entry(list, &hit);
+    }
+    if (closedir(stream) && code == FS_OK)
+        code = FS_IO;
+    return code;
+}
+#endif
 
 static void last_path(const ActionRecord *r, char name[FS_PATH])
 {

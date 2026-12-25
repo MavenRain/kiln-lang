@@ -26,15 +26,25 @@ static ZkDigest frame(unsigned tag, unsigned tree, unsigned n, unsigned index,
     return d;
 }
 
-void air_header(unsigned char out[32], const AirShape *s)
+static void magic_header(unsigned char out[32], const AirShape *s, const char *magic)
 {
-    memcpy(out, "KILNSTK1", 8);
+    memcpy(out, magic, 8);
     zk_word(out+8, s->m);
     zk_word(out+12, s->n);
     zk_word(out+16, AIR_MAIN);
     zk_word(out+20, AIR_LOOKUP);
     zk_word(out+24, AIR_PARTS);
     zk_word(out+28, AIR_QUERIES);
+}
+
+void air_header(unsigned char out[32], const AirShape *s)
+{
+    magic_header(out, s, "KILNSTK1");
+}
+
+void air_session_header(unsigned char out[32], const AirShape *s)
+{
+    magic_header(out, s, "KILNSTK2");
 }
 
 ZkDigest air_leaf(unsigned n, unsigned tree, unsigned i, const ZkSalt *salt,
@@ -59,6 +69,18 @@ AirTranscript air_begin(const AirShape *s, const unsigned char header[32],
     memcpy(pair+32, header, 32);
     t.state = frame(3, 0, t.n, 0, 0, pair, 64, first.bytes, 32);
     return t;
+}
+
+/* Frame tag 8 is not in S9. Thus no S9 transcript is a session transcript. */
+void air_session_begin(const AirShape *s, const unsigned char header[32],
+                       const AirSessionDigest *session, const ZkDigest *first,
+                       AirTranscript *out)
+{
+    unsigned char pair[64];
+    memcpy(pair, session->digest.bytes, 32);
+    memcpy(pair+32, header, 32);
+    out->n = s->n;
+    out->state = frame(8, 0, s->n, 0, 0, pair, 64, first->bytes, 32);
 }
 
 void air_bind(AirTranscript *t, unsigned tree, ZkDigest root)

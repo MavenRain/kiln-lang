@@ -77,6 +77,8 @@ AirError air_prove(const AirStatement *s, const AirWitness *w, AirInitial *first
 AirError air_verify(const AirStatement *s, const AirInitial *first,
                     const unsigned char *data, size_t n);
 int air_verify_input(const char *root);
+/* The session form of verify, in runproof.c. record can be NULL. */
+int air_verify_files(const char *proof, const char *statement, const char *record);
 int air_prove_input(const BuildGraph *graph);
 
 #endif

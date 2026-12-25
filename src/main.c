@@ -1368,7 +1368,7 @@ static int build_command(int argc, char **argv, const char *db)
 
 int main(int argc, char **argv)
 {
-    const char *db = "kiln.db";
+    const char *db = "kiln.db", *record = NULL;
     File file = {0};
     Verb verb;
     if (argc == 2 && !strcmp(argv[1], "--version")) {
@@ -1384,6 +1384,14 @@ int main(int argc, char **argv)
     }
     if (argc >= 4 && !strcmp(argv[1], "--db") && argv[2][0]) {
         db = argv[2];
+        argv += 2;
+        argc -= 2;
+    }
+    /* Only the form of verify with two files takes a record directory. */
+    if (argc >= 2 && !strcmp(argv[1], "--record")) {
+        if (argc != 6 || !plain_word(argv[2]) || strcmp(argv[3], "verify"))
+            return usage();
+        record = argv[2];
         argv += 2;
         argc -= 2;
     }
@@ -1413,6 +1421,8 @@ int main(int argc, char **argv)
     }
     if (argc == 3 && !strcmp(argv[1], "verify"))
         return air_verify_input(argv[2]);
+    if (argc == 4 && !strcmp(argv[1], "verify") && plain_word(argv[2]) && plain_word(argv[3]))
+        return air_verify_files(argv[2], argv[3], record);
     if (argc == 4 && !strcmp(argv[1], "prove"))
         return run(argv[2], CHECK_PROOF, db, argv[3], NULL);
     if (argc == 4 && !strcmp(argv[1], "plan"))

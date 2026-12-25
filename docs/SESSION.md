@@ -1,0 +1,521 @@
+# Session proofs
+
+CONTRACT for S12, accepted by the owner on 2026-12-24 in three points: the
+relation for link tags, the two MCP forms and the need of `--record` for a
+statement with a link. Only a part of it has code now: see [the state of the
+code](#state-of-the-code). See also [the relation](AIR.md), [the file builds](RUN.md) and [the polynomial component](PROOF.md).
+The S9 statement, the S9 proof bytes, `langc prove FILE NAME` and
+`langc verify ROOT` stay unchanged.
+
+A session is one run of `build` with the option `--session`. A complete
+successful session gives a statement file and a proof file. Each other
+session gives a typed result with no proof. A command that stops before
+the run, for example at a refused graph, makes no session.
+
+## Sources
+
+| Subject | Pin | State of the check |
+| --- | --- | --- |
+| MCP | Version 2026-07-28 | Checked 2026-12-24 by search results of modelcontextprotocol.io. The schema page itself was not read. |
+| HTTP/1.1 | RFC 9112, June 2022 | Section 6.3 checked by search results. Read sections 3.2, 6.1 and 6.3 before U7. |
+| JSON-RPC | 2.0 | From memory. Check before U6. |
+
+## Run identifier
+
+* The host makes 32 bytes from the system random source at the start of
+  the session, before the first launch. It never makes one from a
+  time, a path or a counter. If the source gives fewer than 32 bytes,
+  start nothing, write nothing to standard output, write one error line
+  and exit 1.
+* The text form is 64 lower case hex digits.
+* The identifier is a field of the session statement. The digest of
+  that statement goes into the first transcript hash. Thus a proof
+  for one identifier must fail for each other identifier.
+* A verifier accepts one identifier one time. This needs the record
+  below. The proof alone cannot give this property.
+* The host selects the identifier. Thus it is unique, but it does not
+  show that a run is recent. A host with the witness can prove the same
+  traversal again under a new identifier. A verifier that needs a
+  recent run must select the identifier. S12 has no option for that.
+
+## Encodings
+
+Use the rules of [AIR.md](AIR.md#encodings): unsigned little-endian
+32-bit words, raw 32-byte digests, SHA3-256 as H, and literal ASCII
+tags with no terminator. Use exactly the given length. Refuse a suffix.
+
+### Session statement
+
+| Order | Field | Bytes |
+| ---: | --- | ---: |
+| 1 | Magic KILNSES1 | 8 |
+| 2 | Version, 1 | 4 |
+| 3 | Run identifier | 32 |
+| 4 | Length n of the S9 statement, at most 32768 | 4 |
+| 5 | S9 statement (KILNAIR1, see AIR.md) | n |
+| 6 | Number c of representatives, 1 to 8 | 4 |
+| 7 | Link tag of each representative, in slot order | 32c |
+| 8 | Number L of links, 0 to 8 | 4 |
+| 9 | Links, in strictly increasing slot order | 72L |
+| 10 | Initial main root | 32 |
+
+One link is: slot (word), run identifier of the maker (32), session
+digest of the maker (32), slot in the maker (word). The length is
+88 + n + 32c + 72L. The cap is 33688 bytes. The session digest is H of
+all bytes of the statement. The number c must be the number of
+representatives in the S9 statement. The mode of the S9 statement must
+be 0.
+
+### Proof file
+
+| Order | Field | Bytes |
+| ---: | --- | ---: |
+| 1 | Magic KILNPRF1 | 8 |
+| 2 | Version, 1 | 4 |
+| 3 | Session digest | 32 |
+| 4 | Length b of the proof, at most 7227856 | 4 |
+| 5 | Proof | b |
+
+The length is 48 + b. The cap is 7227904 bytes. The file has no
+checksum, because the proof check covers each byte of field 5.
+
+### Accepted record, at the verifier
+
+The file name is the run identifier in hex. The length is 392 bytes.
+
+| Order | Field | Bytes |
+| ---: | --- | ---: |
+| 1 | Magic KILNUSE1 | 8 |
+| 2 | Run identifier | 32 |
+| 3 | Session digest | 32 |
+| 4 | Decision of each of the eight slots | 32 |
+| 5 | Link tag of each of the eight slots, zero if not a representative | 256 |
+| 6 | H of all preceding bytes | 32 |
+
+### Link entry, private to the builder
+
+The file is output/.kiln/links/KEY, with the action key in hex. The
+length is 204 bytes. The mode is 0600.
+
+| Order | Field | Bytes |
+| ---: | --- | ---: |
+| 1 | Magic KILNLNK1 | 8 |
+| 2 | Action key | 32 |
+| 3 | Output binding B | 32 |
+| 4 | Run identifier of the maker | 32 |
+| 5 | Session digest of the maker | 32 |
+| 6 | Slot in the maker | 4 |
+| 7 | Link blinder | 32 |
+| 8 | H of all preceding bytes | 32 |
+
+## Links
+
+A hit must refer to the session that ran the action. The verifier must
+see that both sessions have the same key and the same outputs.
+
+The S9 statement hides B, the cache records and the keys behind
+blinded commitments. A verifier cannot compare two of them. There
+are two ways:
+
+* Open D of both sessions. This needs no new relation. It discloses the
+  blinder of D and each B. B is a hash with no blinder. A reader who
+  knows all other inputs can then test guesses of a secret argument.
+  This breaks the hidden set of DESIGN section 8. Do not use it.
+* Add a blinded tag for each representative. THIS NEEDS A NEW RELATION
+  IN THE AIR. This contract uses it.
+
+For each representative i the tag is T_i = H(K12T, l_i, B_i). K12T is
+four ASCII bytes. The blinder l_i has 32 bytes.
+
+* On a run (decision 2 or 3) take a fresh l_i. After the proof is
+  complete, write the link entry with l_i.
+* On a hit (decision 1) read l_i from the link entry of the key. The
+  entry must have the B of this hit. The tag is then equal to the tag
+  of the maker.
+* The circuit shows that T_i holds the B_i that the S9 relation binds to
+  the key and the outputs. Equal tags give an equal B if H has no
+  collision.
+* The use of one l_i in two sessions is intended. It opens the same
+  commitment, as AIR.md permits. It is not a mask or a leaf salt.
+
+The verifier refuses a statement unless all of these are true:
+
+1. Each hit has one link, and each link has a slot with a hit.
+2. The record has the maker, with the same session digest.
+3. The slot of the maker has decision 2 or 3.
+4. The two tags are equal.
+
+A link always goes to the session that ran the action, and not to a
+later hit. Thus one lookup is sufficient for each link. The maker must
+be accepted first. Thus a link to the run identifier of the statement
+itself is always refused, in step 5 or 6.
+
+An entry can come from a run with no session, from a session with no
+proof, or from a store that is older than S12. Then there is no link
+entry with the right B. The run is good, but it has no proof. The reason
+is LinkMissing. Use `--force --session` to make the entry again.
+
+A link entry that cannot be read, that has a wrong length, magic or H, a slot above 7, or
+that has a key that differs from its file name, counts as missing. Do not
+test its mode. The reason is LinkMissing. A hit
+does not repair or remove it. A run replaces it. `build` does not compare the entry with the maker: a wrong maker or blinder can give Proof, and `verify` then refuses the statement.
+
+The links directory is not one of the four indexes of RUN.md. The
+journal does not name it. A missing or damaged entry never changes a
+build decision, a reply or a recovery. It can only prevent a proof.
+Without `--session` no such directory is made. Before U4, check that
+the runner permits one more directory in output/.kiln.
+
+## Circuit and transcript
+
+The session circuit is a second recipe. The S9 recipe and its vectors
+stay equal. Append these rows after the S9 rows and before the padding:
+
+* ceil(c / 4) rows that supply the link blinders;
+* one hash of one block for each tag, 26 rows. Its message has 68 bytes.
+  Take the bytes of B_i from the digest row of B_i by LogUp. Require the
+  public tag in the digest row.
+
+This adds ceil(c / 4) + 26c rows. For the diamond it gives
+1127 + 105 = 1232 used rows and 2048 padded rows. The tests of U3 give the
+same rows. The widths do not change, so the proof length stays a function of
+the padded rows only: 7055760 bytes for one action, as in S9, and 7227856 for the diamond.
+
+The proof starts with the magic KILNSTK2 in place of KILNSTK1. Start the
+transcript with the frame tag 8, which S9 does not use. Its payload is
+the session digest, the 32-byte header and the main root. All later
+steps are those of AIR.md. An S9 proof then fails as a session proof,
+and a session proof fails as an S9 proof.
+
+## The command that makes a session
+
+```text
+langc [--db DB] --root DIR build --session [--force] [--check-det] [--keep-going] [--events] FILE TARGET
+```
+
+Use mode 0 of the S9 relation. Recover once under the writer lock. On a
+recovery fault, start nothing and report the usual `Cache` build status
+followed by `RunFailed`. After recovery take the inventory of eligible
+entries before the first launch. If it cannot be read, start nothing.
+Write only `{"schema":"kiln-host-v1","error":"Io"}`
+to stdout, with no session line, and exit 1. Keep the writer lock until
+the end of the command. The reply of `build` does not change. After it,
+write one more line. Without `--session` no byte of any old reply
+changes.
+
+```text
+{"schema":"kiln-session-v1","run":"RUN","result":"Proof","session":"DIGEST"}
+{"schema":"kiln-session-v1","run":"RUN","result":"NoProof","reason":"REASON","detail":DETAIL}
+```
+
+| Reason | Condition | Detail | Exit |
+| --- | --- | --- | ---: |
+| RunFailed | The build status is not Ok and not Interrupted | The build status | 1 |
+| RunInterrupted | The build status is Interrupted | null | 130 |
+| SourceLimit | More than eight distinct sources | null | 1 |
+| EntryLimit | More than eight eligible entries | null | 1 |
+| RowLimit | More than 2048 rows | null | 1 |
+| CandidateAbsent | A requested candidate is absent | null | 1 |
+| LinkMissing | A hit has no link entry with the same B | null | 1 |
+| ProverFault | The prover refused | The AIR code | 1 |
+| ProofInterrupted | An interrupt after a good run, before the proof file | null | 130 |
+| StoreFault | A session file cannot be written | null | 1 |
+| StoreFault | The build reply cannot be written | null | 2 |
+
+DETAIL is null or a JSON string. Test the reasons in the order of the
+table. Never remove an eligible entry to get below a bound. A refused
+graph (`CYCLE`, `DUP_OUTPUT`) has no run, no identifier and no session
+line. The separate native runners and the exports make no session.
+
+Write the reply of `build` to stdout before the proof starts. If this
+write fails, make no proof. The reason is StoreFault.
+
+The command verifies its own proof before it writes a file. A refusal is
+ProverFault with the AIR code.
+
+Before writing to output/.kiln/sessions, check that both RUN.statement
+and RUN.proof are absent. If either name is in use, keep the files as
+they are and report StoreFault. Write RUN.statement first, then RUN.proof.
+Write each to a temporary name, then rename it. Write the link entries
+last. A proof file thus always has its statement.
+
+The rename of RUN.proof decides the result. Before it, a failure or an
+interrupt leaves no proof file, no statement file and no temporary file.
+After it, the result is Proof and the exit is 0. A fault in a link entry
+does not change this. Write the link entries before the session line.
+
+Hold an interrupt while the reply of `build` is written, while the two
+files are written and while the session line is written. Thus it cuts
+none of them. Test for an interrupt for the last time when all bytes of
+the proof file are on the disk. A later interrupt counts as one after
+the rename.
+
+While the two files are written, hold also each other signal that can
+wait. A signal from a fault of the program, for example SIGSEGV, does not
+wait. A write above the file size limit of the process is a StoreFault
+and does not end the command. A kill that the process cannot catch can
+leave a statement or a temporary file with no proof. A file that cannot
+be removed after a fault stays too. None of these is a proof.
+
+If stdout cannot be written, the exit is 2, as for each command. This can
+occur after the rename. Then the two files stay. Exit 130 has priority
+over the exits 1 and 2, as for each command, and the session line does
+not change. But an interrupt after the rename does not count. If SIGINT
+was blocked before the command started, an interrupt never counts.
+
+Each other signal ends the command in the same way as each command.
+Examples are SIGTERM, SIGPIPE when the reader of stdout is gone, and
+SIGXFSZ when stdout is a file at its size limit. Before the rename, such
+an end leaves no proof. After it, the two files stay and they are a
+proof, but the session line can be absent.
+
+## The command that checks a session
+
+```text
+langc [--record DIR] verify PROOF STATEMENT
+```
+
+DIR holds the accepted records. Without `--record` the command cannot
+find a replay. The reply then says Unchecked, and a statement with a
+link is refused. The old form with one argument stays.
+
+```text
+{"schema":"kiln-verify-v1","result":"Accepted","run":"RUN","session":"DIGEST","record":"FirstUse","links":L}
+{"schema":"kiln-verify-v1","result":"Accepted","run":"RUN","session":"DIGEST","record":"Unchecked","links":0}
+{"schema":"kiln-verify-v1","result":"Refused","code":"CODE","detail":DETAIL}
+```
+
+Accepted exits 0 and Refused exits 1, with empty standard error. A usage
+error exits 2. Stop at the first error, in this order:
+
+| Step | Code | Condition | Detail |
+| ---: | --- | --- | --- |
+| 1 | SESSION_FILE | A file is absent, unreadable or not a regular file. Statement first. | null |
+| 2 | SESSION_LENGTH | A file over its cap, n, b or L over its cap, a truncated field or a suffix | null |
+| 2 | SESSION_FORMAT | Magic, version, an S9 mode other than 0, a c that is not the number of representatives, link order or a slot above 7 | null |
+| 2 | SESSION_PLAN | The S9 statement is refused | The AIR code |
+| 3 | SESSION_STATEMENT | The proof file has the digest of a different statement | null |
+| 4 | SESSION_LINK_MISSING | A hit has no link | null |
+| 4 | SESSION_LINK_WRONG | A link is on a slot with no hit | null |
+| 5 | SESSION_LINK_UNKNOWN | No accepted record for the maker, or no `--record` | null |
+| 5 | SESSION_LINK_WRONG | Digest, decision or tag of the maker differs | null |
+| 6 | SESSION_REPLAY | The record has this run identifier | null |
+| 7 | SESSION_PROOF | The proof is refused | The AIR code |
+| 8 | SESSION_REPLAY | A different process recorded the identifier first | null |
+| any | SESSION_RECORD | A record is damaged, or it cannot be read or written | null |
+
+In step 1 follow a symbolic link. Its target must be a regular file.
+
+In step 2 take the statement first. Test the size of the file, then its
+fields in order. Then do the same for the proof file. At each field test
+the length first and then the value. Fields 7 and 9 of the statement are
+one field each. Test the full length before the first value. Test the
+S9 mode immediately after the S9 statement is accepted. In steps 4 and 5
+go through the slots in increasing order. Finish step 4 before step 5.
+
+The AIR code in DETAIL is the text that `langc verify ROOT` writes after
+`langc: ` for the same fault. S12 adds no AIR code. A fault in the link tag
+relation gives the code that a fault in an S9 relation gives.
+
+An altered statement that passes step 2 gives SESSION_STATEMENT. If the
+attacker also changes the digest in the proof file, steps 4 to 6 can
+refuse it. If they do not, the proof fails and gives SESSION_PROOF.
+
+## Use of an identifier
+
+With `--record` open DIR at the start of step 5. If this fails, give
+SESSION_RECORD. Never make DIR. In steps 5 and 6 read the full record. A
+wrong length, magic or H, or a field 2 that differs from the file name,
+gives SESSION_RECORD. No other content does: a decision above 3 is a wrong decision in step 5. Ignore each name that is not 64 lower case hex
+digits. An interrupt gives no output and exits 130.
+
+1. After step 7, write the full record to a temporary file in DIR. Flush
+   it to storage.
+2. Make the final name with link(2). This fails if the name exists. That
+   is step 8. It gives SESSION_REPLAY with no read of the file. Never use a plain rename here, because it replaces a file.
+3. Remove the temporary name. Flush the directory. Then print the reply.
+
+A fault after item 2 gives SESSION_RECORD, and the identifier is used.
+After a fault or an interrupt remove the temporary file. It stays if this removal fails. A kill that the
+process cannot catch can leave it. It is never a record, because its name
+is not 64 hex digits.
+
+An interrupt before item 2 leaves no record. No reply was given, so a
+second try can be accepted. An interrupt after item 2 leaves a record
+with no reply. A second try is refused. Thus each identifier has at most
+one accepted reply, and it can have none. A refused proof never makes a
+record. Otherwise a false proof could use up an identifier.
+
+## MCP
+
+```text
+langc --record DIR mcp
+```
+
+* Use stdio. One JSON-RPC message is one line. Standard output has only
+  messages. `--record` is necessary. Without it the command is a usage
+  error.
+* Version 2026-07-28 has no `initialize`. Each request has its version in
+  `_meta`, with the name io.modelcontextprotocol/protocolVersion. The
+  server must have `server/discover`. A request with a version that the
+  server does not have gets an UnsupportedProtocolVersionError.
+* Older clients, up to version 2025-11-25, start with `initialize`. The
+  specification permits a server for both. Proposal: give both, because
+  the S12 prompt names `initialize`. Let `initialize` select the
+  older form for the life of the process.
+* Methods: `server/discover`, `initialize`, `tools/list`, `tools/call`.
+  A request object with a method and no id is a notification. It gets no
+  reply and has no effect. An object with an id that is null, or not a string or a number, is not a request object. If the server cannot read a line as a request,
+  or the line is over its cap, the id of the error is null.
+* Test a request in this order. A line that is not JSON gets -32700. JSON
+  that is not one request object gets -32600, also an array. Then test the
+  version. A different method gets -32601. Then test the arguments. The
+  version test does not apply to `initialize`, or to a request after an
+  accepted `initialize`.
+* One tool, `verify`. Its input has two strings, `statement` and `proof`,
+  with the bytes of the two files in base64. It has no path and no
+  other field. A different tool name, or an argument that is missing, extra
+  or not a string, gives -32602. Decode the statement and then the proof.
+  Bad base64 in one of them gives SESSION_FORMAT before step 2. Use the
+  standard alphabet with padding. White space, absent padding and unused
+  bits that are not zero are bad.
+* The result has the `kiln-verify-v1` object as structured content and as
+  one text item. Set isError to true for Refused. A client that reads only
+  that flag then does not take a refusal for a pass.
+* A line has at most 9747664 bytes. This is 9637208 for the proof,
+  44920 for the statement and 65536 for the rest. Discard a longer line
+  up to its LF and reply with -32600.
+* S17 adds tools to the same table and command.
+
+Open before U6: the exact fields of the results for discover and list,
+the reply to a request with no version and no earlier `initialize`, and
+the numeric code of the version error. Search results give
+-32022 only from an SDK. Read the schema page of the pinned version.
+
+## HTTP
+
+```text
+langc --record DIR serve PORT
+```
+
+* Bind to 127.0.0.1 only. Serve one connection at a time and one request
+  for each connection. Always send `Connection: close`. No TLS.
+* One route: `POST /v1/verify`, with type application/octet-stream.
+  The body is the statement length (word), the statement and the proof
+  file. It has at most 7261596 bytes. A body of less than 4 bytes, or a
+  statement length over 33688 or over the rest of the body, gives
+  SESSION_LENGTH before step 2.
+* The reply body is the `kiln-verify-v1` line with its LF, with type
+  application/json. Errors of the HTTP layer have an empty body.
+* `--record` is necessary. Without it the command is a usage error.
+* Test in this order: 431, 400, 505, 403, 404, 405, 411, 413, 415, 408.
+* The request line and the fields together have at most 8192 bytes, with each CR LF and the empty line. The
+  full request must arrive in 30 s from the accept of the connection. Reply to a fault of the line or the fields before the body arrives. After an error reply send no more, then discard input until the client closes, for at most 1 s.
+
+| Status | Condition |
+| ---: | --- |
+| 200 | Accepted |
+| 400 | Bad syntax, no Host or two, bad Content-Length, or Content-Length with Transfer-Encoding |
+| 403 | An Origin field, or a Host other than 127.0.0.1:PORT and localhost:PORT |
+| 404 | A different path |
+| 405 | A different method, with `Allow: POST` |
+| 408 | The time limit |
+| 409 | SESSION_REPLAY |
+| 411 | No Content-Length, also with Transfer-Encoding alone |
+| 413 | Content-Length over the cap. Do not read the body. |
+| 415 | No Content-Type or two, a type other than application/octet-stream, or a parameter. Ignore the case of the type. |
+| 422 | Each other refusal |
+| 431 | Request line and fields over the cap |
+| 500 | SESSION_RECORD |
+| 505 | A major version other than 1 |
+
+The 403 rule prevents requests from a web page on the same host. A
+connection that closes before the end of the body gets no reply and
+makes no record. If it closes after step 8 of the check, the
+identifier is used.
+
+MCP and HTTP only verify. They start no action and open no file that a
+request names. A record name comes from 32 decoded bytes in hex.
+
+## What is disclosed
+
+| Item | A reader learns |
+| --- | --- |
+| Run identifier | A random name for the run |
+| S9 statement | All that AIR.md lists: paths, tools, lengths, graph, k, options, hits, starts, repeats and discovery masks |
+| Link tag | The goal: nothing about B while its blinder is secret. See the open claims below. |
+| Link | This hit used the entry that a given session made at a given slot |
+| Two equal tags | The same entry, also with no link between the sessions |
+| Accepted record | Which sessions this verifier accepted, their decisions and tags |
+| Link entry (private) | The blinder, the key and B. With them a reader can test guesses. Never publish this file. |
+
+Never put a seed, a mask, a private file, a visit word, a blinder, a key
+or B into a statement, a proof file, the session line, the reply of
+`verify` or a log. The reply of `build` shows action keys and output
+digests, so a reader of it can calculate B. Do not publish that reply
+with a proof.
+
+## Claims that stay open
+
+* The exact BCS transfer in the QROM, the hiding of the full
+  transcript and the 128-bit goal (DECIDE-6). Zero knowledge is a goal.
+* That nobody can change a proof for one identifier into a proof for
+  another one without the witness. The transcript binds the identifier,
+  but there is no proof of this property for the full protocol.
+* The host supplies the inventory, the start and file facts and the
+  publication. A proof does not cover the tools (DECIDE-5).
+* A link shows the order of acceptance and not a time.
+* No Linux evidence.
+
+## Size table and aggregation
+
+U8 fills this section. For each number of actions give used rows, padded
+rows, proof bytes, peak memory, prover time and verifier time, with the
+name of the host. Prove only the named domain cases.
+
+For aggregation count the hashes and field steps of one session check,
+and the rows that a circuit for them needs. Compare this with linked
+session proofs. Write "calculated, not measured". S12 has no recursive
+prover.
+
+## Work limits for the code
+
+The package has 64 members, which is the limit. A new source file needs a
+free place first. The new relation changes the AIR sources. The 44 S9
+mutations, the 35 command replies and the four S9 proof lengths must
+stay equal.
+
+## State of the code
+
+This is the state after U3. A unit that changes a part also changes this
+section.
+
+| Part | State |
+| --- | --- |
+| Statement, proof file, link tags and transcript | Built |
+| `verify PROOF STATEMENT` for a statement with no link | Built |
+| `build --session` | Built for a run with no hit |
+| Link entries and links (U4) | Not built. A run with a hit gives NoProof with LinkMissing. |
+| `--record` and accepted records (U5) | Not built. `verify` refuses a statement with a link (SESSION_LINK_UNKNOWN). With `--record` it also refuses a statement with no link (SESSION_RECORD). |
+| MCP tool (U6) and HTTP route (U7) | Not built |
+| Size table and aggregation (U8) | Not built |
+
+## Rules made clear after the acceptance
+
+The owner accepted the contract on 2026-12-24 in three points. The late test
+cases then showed gaps. These rules fill them. They change none of the three
+points, no format and no size. The owner did not see them before the
+acceptance.
+
+1. A link entry with a slot above 7 counts as missing.
+2. `build` does not compare a link entry with the maker. `verify` refuses
+   the statement of a wrong entry.
+3. A record with a decision above 3 and a right H is not damaged. It is a
+   wrong decision in step 5.
+4. If the removal of a temporary record file fails, the file stays. The
+   reply is SESSION_RECORD.
+5. A JSON-RPC id that is null, or not a string or a number, gives -32600.
+6. The 8192 bytes of the HTTP head include each CR LF and the empty line.
+7. A fault in the HTTP head gets its reply before the body arrives. After an
+   error reply the server discards input for at most 1 s.
+8. The 30 s of an HTTP request start when the connection is accepted.

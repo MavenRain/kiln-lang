@@ -12,6 +12,14 @@ typedef struct {
 #endif
 } AirSource;
 
+/* The private and public inputs that S9 does not have. */
+typedef struct {
+    const AirTags *tags;
+    const AirBlinders *links;
+    AirDigestOf digest;
+    void *context;
+} AirSession;
+
 typedef struct {
     unsigned count;
     const unsigned char *rows;
@@ -23,6 +31,7 @@ typedef struct {
 typedef struct {
     AirCircuit c;
     AirSource *source;
+    const AirSession *session; /* NULL for an S9 proof */
     AirWork work;
     AirMain *trace, *main;
     AirLookup *lookup, *aux;
@@ -465,24 +474,51 @@ static AirError fold_layers(Prover *p)
     return openings(p);
 }
 
+static AirError start_work_proof(Prover *p, const unsigned char *public_bytes, size_t n)
+{
+    ZkDigest digest = zk_raw_hash(public_bytes, (ZkLength){n});
+    unsigned char *header = write_span(p, AIR_HEADER_BYTES);
+    if (!header)
+        return AIR_LENGTH;
+    air_header(header, &p->c.shape);
+    p->transcript = air_begin(&p->c.shape, header, digest, p->tree[0].nodes[1]);
+    return AIR_OK;
+}
+
+/* The session digest covers the main root, so it comes after the commitment
+   and before the first coin. */
+static AirError start_session_proof(Prover *p)
+{
+    AirInitial first;
+    AirSessionDigest id;
+    unsigned char *header;
+    AirError e;
+    memset(&id, 0, sizeof(id));
+    first.digest = p->tree[0].nodes[1];
+    e = p->session->digest(p->session->context, &first, &id);
+    if (e)
+        return e;
+    header = write_span(p, AIR_HEADER_BYTES);
+    if (!header)
+        return AIR_LENGTH;
+    air_session_header(header, &p->c.shape);
+    air_session_begin(&p->c.shape, header, &id, &p->tree[0].nodes[1], &p->transcript);
+    return AIR_OK;
+}
+
 static AirError main_tree(Prover *p)
 {
-    unsigned char public_bytes[AIR_PUBLIC_CAP], *header;
+    unsigned char public_bytes[AIR_PUBLIC_CAP];
     size_t n;
-    ZkDigest digest;
     AirError e = air_encode(&p->c.public, public_bytes, sizeof(public_bytes), &n);
     if (!e)
         e = extend_main(p);
     if (!e)
         e = commit_tree(p, 0, p->main, sizeof(*p->main));
+    if (!e)
+        e = p->session ? start_session_proof(p) : start_work_proof(p, public_bytes, n);
     if (e)
         return e;
-    digest = zk_raw_hash(public_bytes, (ZkLength){n});
-    header = write_span(p, AIR_HEADER_BYTES);
-    if (!header)
-        return AIR_LENGTH;
-    air_header(header, &p->c.shape);
-    p->transcript = air_begin(&p->c.shape, header, digest, p->tree[0].nodes[1]);
     if (!air_coin(&p->transcript, AIR_POLE, 0, &p->pole))
         return AIR_COIN;
     return AIR_OK;
@@ -511,7 +547,8 @@ static AirError prove_rows(Prover *p, const AirWitness *w)
     AirError e;
     if (!setup(p))
         return AIR_MEMORY;
-    e = air_trace_work(&p->c, w, p->trace, &p->work.trace);
+    e = air_trace_session(&p->c, w, p->session ? p->session->links : NULL, p->trace,
+                          &p->work.trace);
     if (!e)
         e = main_tree(p);
     if (!e)
@@ -531,19 +568,23 @@ static AirError prove_rows(Prover *p, const AirWitness *w)
     return e;
 }
 
-static AirError prove_with(const AirStatement *s, const AirWitness *w,
-                           AirInitial *first, AirProof *out, AirWork *work,
-                           AirSource *source)
+/* session is NULL for an S9 proof. A session always has tags, also when the
+   count is zero: without them the relation would be the S9 relation. */
+static AirError prove_session(const AirStatement *s, const AirWitness *w,
+                              const AirSession *session, AirInitial *first,
+                              AirProof *out, AirWork *work, AirSource *source)
 {
     Prover *p;
     AirError e;
-    if (!s || !w || !first || !out || !work || !source)
+    if (!s || !w || !first || !out || !work || !source ||
+        (session && (!session->tags || !session->digest)))
         return AIR_ARGUMENT;
     p = calloc(1, sizeof(*p));
     if (!p)
         return AIR_MEMORY;
     p->source = source;
-    e = air_compile(s, &p->c);
+    p->session = session;
+    e = air_compile_session(s, session ? session->tags : NULL, &p->c);
     if (!e)
         e = prove_rows(p, w);
     if (!e) {
@@ -556,8 +597,18 @@ static AirError prove_with(const AirStatement *s, const AirWitness *w,
     return e;
 }
 
-AirError air_prove(const AirStatement *s, const AirWitness *w, AirInitial *first,
-                   AirProof *out, AirWork *work)
+#ifdef KILN_AIR_TEST
+static AirError prove_with(const AirStatement *s, const AirWitness *w,
+                           AirInitial *first, AirProof *out, AirWork *work,
+                           AirSource *source)
+{
+    return prove_session(s, w, NULL, first, out, work, source);
+}
+#endif
+
+static AirError prove_random(const AirStatement *s, const AirWitness *w,
+                             const AirSession *session, AirInitial *first,
+                             AirProof *out, AirWork *work)
 {
     AirSource source = {0};
     AirProof proof = {0};
@@ -569,7 +620,7 @@ AirError air_prove(const AirStatement *s, const AirWitness *w, AirInitial *first
     source.file = fopen("/dev/urandom", "rb");
     if (!source.file)
         return AIR_ENTROPY;
-    e = prove_with(s, w, &root, &proof, &cost, &source);
+    e = prove_session(s, w, session, &root, &proof, &cost, &source);
     if (fclose(source.file) && !e)
         e = AIR_ENTROPY;
     if (e) {
@@ -580,4 +631,86 @@ AirError air_prove(const AirStatement *s, const AirWitness *w, AirInitial *first
     *out = proof;
     *work = cost;
     return AIR_OK;
+}
+
+AirError air_prove(const AirStatement *s, const AirWitness *w, AirInitial *first,
+                   AirProof *out, AirWork *work)
+{
+    return prove_random(s, w, NULL, first, out, work);
+}
+
+AirError air_prove_session(const AirStatement *s, const AirWitness *w,
+                           const AirTags *tags, const AirBlinders *links,
+                           AirDigestOf digest, void *context,
+                           AirInitial *first, AirProof *out, AirWork *work)
+{
+    AirSession session;
+    session.tags = tags;
+    session.links = links;
+    session.digest = digest;
+    session.context = context;
+    return prove_random(s, w, &session, first, out, work);
+}
+
+/* Transient host input only. Do not read the build tree or start a tool. */
+static AirError read_witness(AirWitness *w, const AirStatement *s)
+{
+    AirFiles index;
+    unsigned i;
+    AirError e = air_match_plan(s, &w->graph, &index);
+    if (e)
+        return e;
+    for (i = 0; i < 4; ++i)
+        if (fread(w->blind[i].bytes, 1, 32, stdin) != 32)
+            return AIR_LENGTH;
+    for (i = 0; i < AIR_CACHE_SLOTS; ++i) {
+        AirEntry *v = &w->cache[i];
+        int byte = fgetc(stdin);
+        if (byte == EOF)
+            return AIR_LENGTH;
+        if (byte > 1)
+            return AIR_WITNESS;
+        v->valid = byte;
+        if (fread(v->snapshot.bytes, 1, 32, stdin) != 32 ||
+            fread(v->binding.bytes, 1, 32, stdin) != 32)
+            return AIR_LENGTH;
+    }
+    for (i = 0; i < index.files; ++i) {
+        unsigned char le[4];
+        AirFile *file = &w->file[i];
+        if (fread(le, 1, 4, stdin) != 4)
+            return AIR_LENGTH;
+        file->n = zk_read(le);
+        if (file->n > AIR_FILE_MAX || (s->options.mode == AIR_DIGEST && file->n != 32))
+            return AIR_FILE;
+        if (fread(file->bytes, 1, file->n, stdin) != file->n)
+            return AIR_LENGTH;
+    }
+    if (fread(w->visits, 1, 4*index.jobs, stdin) != 4*index.jobs ||
+        fgetc(stdin) != EOF || ferror(stdin))
+        return AIR_LENGTH;
+    return AIR_OK;
+}
+
+int air_prove_input(const BuildGraph *graph)
+{
+    AirStatement s;
+    AirWitness w = {0};
+    AirInitial first;
+    AirProof proof;
+    AirWork work;
+    Digest root;
+    AirError e = air_read_public(&s);
+    int ok;
+    w.graph = *graph;
+    if (!e)
+        e = read_witness(&w, &s);
+    if (!e)
+        e = air_prove(&s, &w, &first, &proof, &work);
+    if (e)
+        return air_refuse(e);
+    air_hex(first.digest, &root);
+    ok = fwrite(proof.data, 1, proof.n, stdout) == proof.n && !fflush(stdout);
+    free(proof.data);
+    return ok && fprintf(stderr, "%s\n", root.hex) == 65 && !fflush(stderr) ? 0 : 2;
 }
