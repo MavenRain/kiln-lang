@@ -6,8 +6,9 @@
 #include "../files.h"
 
 #include <stddef.h>
+#include <sys/wait.h>
 
-enum { RECORD_BYTES = 8192, GUARD = 64, MANY = CACHE_LIST + 2 };
+enum { RECORD_BYTES = 8192, GUARD = 64, MANY = CACHE_LIST + 2, LINK_BYTES = 204 };
 
 typedef struct {
     unsigned char bytes[RECORD_BYTES];
@@ -330,6 +331,159 @@ static void single_entries(void)
     report("C9 stop is not set", exactly(&stop, both, 2));
 }
 
+static const char *recovery(const char *journal, const ActionRecord *const *rows, unsigned n)
+{
+    FsCode code = cache_recover(&tree);
+    if (code == FS_OK)
+        code = cache_recover(&tree);
+    if (code != FS_OK) {
+        snprintf(why, sizeof(why), "the code is %s", fs_case(code));
+        return why;
+    }
+    if (!faccessat(tree.state, journal, F_OK, 0) || errno != ENOENT)
+        return "the journal is still there";
+    return exactly(NULL, rows, n);
+}
+
+/* A record has the form of the journal. With the name committed, and not in
+   actions, it is a commit that a kill cut. The recovery must put it back. */
+static const char *recovered(const ActionRecord *const *both, const char *path,
+                             const Saved *record)
+{
+    drop(path);
+    put("committed", record);
+    return recovery("committed", both, 2);
+}
+
+/* The process ends after the first output and before the commit. */
+static void cut(unsigned step)
+{
+    _exit(step != 1);
+}
+
+/* The outputs in the tree are those of the first record. The recovery must
+   put them back, and the second record stays absent. */
+static const char *undone(const ActionRecord *const *both, const char *path)
+{
+    const char *reason;
+    int status;
+    pid_t child;
+    drop(path);
+    child = fork();
+    NEED(child >= 0);
+    if (!child) {
+        cache_install(&tree, both[1], 1, NULL, cut);
+        _exit(1);
+    }
+    NEED(waitpid(child, &status, 0) == child);
+    NEED(WIFEXITED(status) && !WEXITSTATUS(status));
+    NEED(!faccessat(tree.state, "pending", F_OK, 0));
+    exact_file(tree.root, "output/obj/0", "plain 2, output 0", 17);
+    reason = recovery("pending", both, 1);
+    if (!reason)
+        exact_file(tree.root, "output/obj/0", "plain 1, output 0", 17);
+    return reason;
+}
+
+static const char *untouched(const char *path, const Saved *file, unsigned mode)
+{
+    static Saved now;
+    struct stat st;
+    if (fstatat(tree.state, path, &st, AT_SYMLINK_NOFOLLOW) ||
+        fs_read(tree.state, path, now.bytes, RECORD_BYTES, &now.size) != FS_OK)
+        return "the file cannot be read";
+    if (now.size != file->size || memcmp(now.bytes, file->bytes, file->size))
+        return "the bytes are changed";
+    return (st.st_mode & 07777) == mode ? NULL : "the mode is changed";
+}
+
+/* The 32 bytes of 64 hex digits. */
+static void raw_digest(unsigned char out[32], const char *text)
+{
+    unsigned i, byte;
+    for (i = 0; i < 32; ++i) {
+        NEED(sscanf(text + 2 * i, "%2x", &byte) == 1);
+        out[i] = (unsigned char)byte;
+    }
+}
+
+/* A valid link entry has its own key, a slot below 8 and a right H. The
+   binding, the maker and the blinder are fill bytes. */
+static void link_entry(Saved *file, const char *key)
+{
+    Digest sum;
+    file->size = LINK_BYTES;
+    memset(file->bytes, 0x5a, LINK_BYTES);
+    memcpy(file->bytes, "KILNLNK1", 8);
+    raw_digest(file->bytes + 8, key);
+    memset(file->bytes + 136, 0, 4);
+    sha3_256(sum.hex, file->bytes, 172);
+    raw_digest(file->bytes + 172, sum.hex);
+}
+
+/* The folder of the link entries is not an index. The first file is a valid
+   link entry, with a mode that no writer gives. The second one is valid too,
+   but no action record has its key. The third one is damaged: only its name,
+   length and magic are right. The fourth one is the temporary file of a writer
+   that a kill cut before the rename. Then one action at a time has no link
+   entry, and last the damaged bytes are at each of the three keys. */
+static void links_folder(void)
+{
+    static ActionRecord a, b;
+    static Saved record, entry, lone, broken;
+    const ActionRecord *both[] = {&a, &b};
+    const char *temp = "links/.kiln~1.0";
+    char path[FS_PATH], link[FS_PATH], orphan[FS_PATH], damaged[FS_PATH], name[80];
+    new_tree();
+    plain(&b, 2, 1);
+    plain(&a, 1, 1);
+    name_of(path, "actions", b.key.hex);
+    keep(path, &record);
+    NEED(faccessat(tree.state, "links", F_OK, 0) && errno == ENOENT);
+    report("C10 list with no links folder", exactly(NULL, both, 2));
+    report("C10 recovery with no links folder", recovered(both, path, &record));
+    report("C10 rollback with no links folder", undone(both, path));
+    put(path, &record);
+
+    name_of(link, "links", b.key.hex);
+    link_entry(&entry, b.key.hex);
+    strcpy(name, b.key.hex);
+    name[0] = name[0] == '0' ? '1' : '0';
+    name_of(orphan, "links", name);
+    link_entry(&lone, name);
+    name_of(damaged, "links", a.key.hex);
+    link_entry(&broken, a.key.hex);
+    memset(broken.bytes + 8, 0x5a, LINK_BYTES - 8);
+    NEED(!mkdirat(tree.state, "links", 0700));
+    put(link, &entry);
+    put(orphan, &lone);
+    put(damaged, &broken);
+    put(temp, &entry);
+    NEED(!fchmodat(tree.state, link, 0400, 0));
+    report("C10 list with a links folder", exactly(NULL, both, 2));
+    report("C10 recovery with a links folder", recovered(both, path, &record));
+    report("C10 rollback with a links folder", undone(both, path));
+    report("C10 link entry stays", untouched(link, &entry, 0400));
+    report("C10 link entry with no action record stays", untouched(orphan, &lone, 0600));
+    report("C10 damaged link entry stays", untouched(damaged, &broken, 0600));
+    report("C10 temporary file in links stays", untouched(temp, &entry, 0600));
+    put(path, &record);
+
+    drop(damaged);
+    report("C10 list with one action and no link entry", exactly(NULL, both, 2));
+    report("C10 recovery beside an action with no link entry", recovered(both, path, &record));
+    put(damaged, &broken);
+    drop(link);
+    report("C10 recovery of an action with no link entry", recovered(both, path, &record));
+
+    put(orphan, &broken);
+    put(link, &broken);
+    report("C10 recovery with a damaged link entry", recovered(both, path, &record));
+    report("C10 rollback with a damaged link entry", undone(both, path));
+    report("C10 damaged entry with no action record stays", untouched(orphan, &broken, 0600));
+    report("C10 damaged entry of the journal stays", untouched(link, &broken, 0600));
+}
+
 static void one_snapshot(void)
 {
     static ActionRecord first, second;
@@ -379,6 +533,7 @@ int main(int argc, char **argv)
     tree.root = tree.state = -1;
     empty_trees();
     single_entries();
+    links_folder();
     one_snapshot();
     full_list();
     tree_close(&tree);

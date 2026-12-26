@@ -1,11 +1,12 @@
 /* Check one session proof file against one session statement file. The file
-   formats and the order of the checks are those of docs/SESSION.md. Each file
-   is read one time, and all checks use those bytes. The last part gives the
-   session line of build --session. */
+   formats and the order of the checks are those of docs/SESSION.md. Each of the
+   two files is read one time, and all checks use those bytes. The last part
+   gives the session line of build --session. */
 #define _POSIX_C_SOURCE 200809L
 #include "air_internal.h"
 #include "runtime.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -17,6 +18,7 @@
 
 enum {
     SV_LINK_BYTES = 72,
+    SV_RECORD_BYTES = 392,
     SV_STATEMENT_CAP = 88 + AIR_PUBLIC_CAP + (32 + SV_LINK_BYTES)*BUILD_SLOTS,
     SV_PROOF_CAP = 48 + AIR_PROOF_CAP
 };
@@ -29,11 +31,18 @@ typedef enum {
 typedef struct { unsigned char *p; size_t n; } SvBytes;
 typedef struct { const unsigned char *p; size_t left; } SvCursor;
 
+/* One link of a statement. All fields are those of the maker. */
+typedef struct {
+    ZkDigest run, session;
+    uint32_t slot;
+} SvLink;
+
 typedef struct {
     ZkDigest run;
     AirStatement plan;
-    AirTags tags;
-    unsigned linked; /* bit i is set if slot i has a link */
+    AirTags tags;    /* by representative */
+    unsigned linked; /* bit i is set if link[i] is the link of slot i */
+    SvLink link[BUILD_SLOTS];
     AirInitial root;
     AirSessionDigest digest; /* of all bytes of the file */
 } SvStatement;
@@ -43,6 +52,13 @@ typedef struct {
     const unsigned char *bytes;
     size_t n;
 } SvProof;
+
+/* The record of an accepted session. */
+typedef struct {
+    ZkDigest run, session;
+    uint32_t decision[BUILD_SLOTS];
+    ZkDigest tag[BUILD_SLOTS]; /* by slot */
+} SvRecord;
 
 typedef struct {
     SvBytes statement_file, proof_file;
@@ -177,7 +193,7 @@ static SvCode take_tags(SvCursor *c, const BuildGraph *g, AirTags *tags)
 }
 
 /* All links are one field. Its full length comes before the first value. */
-static SvCode take_links(SvCursor *c, unsigned *linked)
+static SvCode take_links(SvCursor *c, SvStatement *s)
 {
     const unsigned char *p;
     uint32_t i, count = 0, next = 0;
@@ -190,7 +206,10 @@ static SvCode take_links(SvCursor *c, unsigned *linked)
         uint32_t slot = zk_read(p), maker = zk_read(p + 68);
         if (slot < next || slot >= BUILD_SLOTS || maker >= BUILD_SLOTS)
             return SV_FORMAT;
-        *linked |= 1u << slot;
+        memcpy(s->link[slot].run.bytes, p + 4, 32);
+        memcpy(s->link[slot].session.bytes, p + 36, 32);
+        s->link[slot].slot = maker;
+        s->linked |= 1u << slot;
         next = slot + 1;
     }
     return SV_OK;
@@ -207,7 +226,7 @@ static SvCode read_statement(const SvBytes *file, SvStatement *s, AirError *deta
     if (!e)
         e = take_tags(&c, &s->plan.graph, &s->tags);
     if (!e)
-        e = take_links(&c, &s->linked);
+        e = take_links(&c, s);
     if (!e)
         e = take_digest(&c, &s->root.digest);
     if (!e && c.left)
@@ -246,6 +265,104 @@ static SvCode match_links(const SvStatement *s)
     return SV_OK;
 }
 
+/* FILE has all SV_RECORD_BYTES. */
+static int take_record(const unsigned char *file, SvRecord *out)
+{
+    SvCursor c = {file + 8, SV_RECORD_BYTES - 8};
+    ZkDigest h = zk_raw_hash(file, (ZkLength){SV_RECORD_BYTES - 32});
+    unsigned i;
+    int ok = !memcmp(file, "KILNUSE1", 8) && !memcmp(file + SV_RECORD_BYTES - 32, h.bytes, 32) &&
+             !take_digest(&c, &out->run) && !take_digest(&c, &out->session);
+    for (i = 0; ok && i < BUILD_SLOTS; ++i)
+        ok = !take_word(&c, &out->decision[i]);
+    for (i = 0; ok && i < BUILD_SLOTS; ++i)
+        ok = !take_digest(&c, &out->tag[i]);
+    return ok;
+}
+
+/* A volume that ignores case also opens a file whose name has capitals. Records
+   and link entries need the exact lower case name as stored in DIR. */
+static SvCode find_name(int dir, const char *name)
+{
+    struct dirent *p;
+    DIR *stream;
+    SvCode e;
+    int fd = openat(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0)
+        return SV_RECORD;
+    stream = fdopendir(fd);
+    if (!stream) {
+        close(fd);
+        return SV_RECORD;
+    }
+    do {
+        errno = 0;
+        p = readdir(stream);
+    } while (p && strcmp(p->d_name, name));
+    if (p)
+        e = SV_OK;
+    else
+        e = errno ? SV_RECORD : SV_LINK_UNKNOWN;
+    return closedir(stream) ? SV_RECORD : e;
+}
+
+/* Read the record with the name RUN in the directory DIR. Only an absent name
+   is an unknown maker. A symbolic link is a fault, also if its target is a good
+   record. */
+static SvCode read_record(int dir, const ZkDigest *run, SvRecord *out)
+{
+    unsigned char file[SV_RECORD_BYTES];
+    unsigned used;
+    Digest name;
+    FsCode code;
+    SvCode e;
+    air_hex(*run, &name);
+    code = fs_read(dir, name.hex, file, sizeof(file), &used);
+    if (code == FS_NOT_FOUND)
+        return SV_LINK_UNKNOWN;
+    e = find_name(dir, name.hex);
+    if (e)
+        return e;
+    return code == FS_OK && used == sizeof(file) && take_record(file, out) &&
+           !memcmp(out->run.bytes, run->bytes, 32) ? SV_OK : SV_RECORD;
+}
+
+/* The maker must have run the action. TAG is the link tag of the hit. */
+static SvCode check_maker(int dir, const SvLink *l, const ZkDigest *tag)
+{
+    SvRecord r;
+    uint32_t decision;
+    SvCode e = read_record(dir, &l->run, &r);
+    if (e)
+        return e;
+    decision = r.decision[l->slot];
+    return !memcmp(r.session.bytes, l->session.bytes, 32) &&
+           (decision == AIR_RUN || decision == AIR_REPEAT) &&
+           !memcmp(r.tag[l->slot].bytes, tag->bytes, 32) ? SV_OK : SV_LINK_WRONG;
+}
+
+/* Step 5. A statement has a tag for each representative, and K counts them. The
+   directory must open for a statement with no link too. */
+static SvCode check_links(const SvStatement *s, const char *record)
+{
+    const BuildGraph *g = &s->plan.graph;
+    unsigned i, k = 0;
+    SvCode e = SV_OK;
+    int dir;
+    if (!record)
+        return s->linked ? SV_LINK_UNKNOWN : SV_OK;
+    dir = open(record, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir < 0)
+        return SV_RECORD;
+    for (i = 0; !e && i < g->count; ++i) {
+        if (s->linked >> i & 1)
+            e = check_maker(dir, &s->link[i], &s->tags.tag[k]);
+        k += g->key[i] == i;
+    }
+    close(dir);
+    return e;
+}
+
 /* The digest in the proof file must be that of the statement bytes. Without
    this test nothing binds the run identifier and the links to the proof. */
 static SvCode check_pair(const SvProof *p, const SvStatement *s, const char *record,
@@ -255,12 +372,12 @@ static SvCode check_pair(const SvProof *p, const SvStatement *s, const char *rec
     if (memcmp(p->session.bytes, s->digest.digest.bytes, 32))
         return SV_STATEMENT;
     e = match_links(s);
+    if (!e)
+        e = check_links(s, record);
     if (e)
         return e;
-    if (s->linked)
-        return SV_LINK_UNKNOWN;
-    /* Unit U5 adds the records: the makers in step 5, then steps 6 and 8. Until
-       then refuse, because no replay can be found. */
+    /* Unit U5 adds steps 6 and 8. Until then refuse, because no replay can be
+       found. */
     if (record)
         return SV_RECORD;
     *detail = air_verify_session(&s->plan, &s->tags, &s->digest, &s->root, p->bytes, p->n);
@@ -325,10 +442,20 @@ int air_verify_files(const char *proof, const char *statement, const char *recor
 /* The inventory must have one place for each cache slot of the relation. */
 typedef char SessionSlots[(int)CACHE_LIST == (int)AIR_CACHE_SLOTS ? 1 : -1];
 
+/* The link entry of one action. RUN, SESSION and SLOT are those of the maker.
+   BLIND is a secret, so clear each copy. */
+typedef struct {
+    ZkDigest key, binding, run, session;
+    uint32_t slot;
+    ZkDigest blind;
+} LinkEntry;
+
 struct SessionWork {
     ZkDigest run;    /* the run identifier */
     int listed;      /* 1 if the inventory is complete */
     CacheList cache; /* the eligible entries before the run */
+    unsigned linked; /* bit i is set if link[i] is the entry of the hit in slot i */
+    LinkEntry link[BUILD_SLOTS];
 };
 
 /* The reasons in the order of the table in docs/SESSION.md. */
@@ -467,12 +594,12 @@ static int candidate_absent(const BuildGraph *g, const LiveRun *run)
     return 0;
 }
 
-/* No link entry is written or read yet, so each hit has none. */
-static int link_missing(const BuildGraph *g, const LiveRun *run)
+/* load_links comes first. */
+static int link_missing(const SessionWork *w, const BuildGraph *g, const LiveRun *run)
 {
     unsigned i;
     for (i = 0; i < g->count; ++i)
-        if (g->key[i] == i && (run->hits >> i & 1))
+        if (g->key[i] == i && ((run->hits & ~w->linked) >> i & 1))
             return 1;
     return 0;
 }
@@ -630,12 +757,20 @@ static AirError session_commit(const BuildGraph *g, const LiveRun *run,
     return e;
 }
 
-/* The statement file and the proof of one run, in memory. No secret is here. */
+/* The entries of the actions that ran, in slot order. */
+typedef struct {
+    unsigned count;
+    LinkEntry entry[BUILD_SLOTS];
+} LinkEntries;
+
+/* The statement file and the proof of one run, in memory. The only secrets here
+   are the blinders in LINKS, and drop_proof clears them. */
 typedef struct {
     SvBytes statement;
     AirProof proof;
     AirInitial root;
     AirSessionDigest digest;
+    LinkEntries links;
     volatile sig_atomic_t *stop;
     int stopped; /* the proof ended only because of an interrupt */
 } SessionProof;
@@ -647,6 +782,7 @@ typedef struct {
     AirStatement statement;
     AirReceipt receipt;
     AirBlinders links;
+    LinkEntry from[BUILD_SLOTS]; /* the entry of the hit in each slot */
     AirTags tags;
     AirWork work;
 } SessionDraft;
@@ -658,6 +794,23 @@ static AirError draw_secrets(const char *source, SessionDraft *d)
     return random_from(source, d->witness.blind, sizeof(d->witness.blind)) &&
            random_from(source, d->links.blind, d->links.count*sizeof(d->links.blind[0])) ?
            AIR_OK : AIR_ENTROPY;
+}
+
+/* The blinder of a hit is that of its entry, so its tag is that of the maker. The
+   fresh one of draw_secrets is not used then. */
+static void use_links(const SessionWork *w, SessionDraft *d)
+{
+    const BuildGraph *g = &d->witness.graph;
+    unsigned i, k = 0;
+    for (i = 0; i < g->count; ++i) {
+        if (g->key[i] != i)
+            continue;
+        if (d->choices.step[i].decision == AIR_HIT) {
+            d->from[i] = w->link[i];
+            d->links.blind[k] = w->link[i].blind;
+        }
+        ++k;
+    }
 }
 
 /* Tag k belongs to representative k in slot order, not to slot k. */
@@ -685,7 +838,113 @@ static unsigned char *add_word(unsigned char *p, uint32_t n)
     return p + 4;
 }
 
-/* The whole file with no link. The main root, the last 32 bytes, stays zero. */
+enum { LINK_ENTRY_BYTES = 204, LINK_PATH = 96 };
+
+/* PATH has LINK_PATH bytes. The hex digits of the name are lower case. */
+static void link_file(const ZkDigest *key, char *path)
+{
+    Digest name;
+    air_hex(*key, &name);
+    snprintf(path, LINK_PATH, "links/%s", name.hex);
+}
+
+/* OUT gets all LINK_ENTRY_BYTES, with the secret. */
+static void link_entry_bytes(const LinkEntry *l, unsigned char *out)
+{
+    unsigned char *p = add_bytes(out, "KILNLNK1", 8);
+    ZkDigest h;
+    p = add_bytes(p, l->key.bytes, 32);
+    p = add_bytes(p, l->binding.bytes, 32);
+    p = add_bytes(p, l->run.bytes, 32);
+    p = add_bytes(p, l->session.bytes, 32);
+    p = add_word(p, l->slot);
+    p = add_bytes(p, l->blind.bytes, 32);
+    h = zk_raw_hash(out, (ZkLength){LINK_ENTRY_BYTES - 32});
+    add_bytes(p, h.bytes, 32);
+}
+
+/* FILE has all LINK_ENTRY_BYTES. After a refusal OUT can have the secret. */
+static int take_link_entry(const unsigned char *file, LinkEntry *out)
+{
+    SvCursor c = {file + 8, LINK_ENTRY_BYTES - 8};
+    ZkDigest h = zk_raw_hash(file, (ZkLength){LINK_ENTRY_BYTES - 32});
+    return !memcmp(file, "KILNLNK1", 8) && !memcmp(file + LINK_ENTRY_BYTES - 32, h.bytes, 32) &&
+           !take_digest(&c, &out->key) && !take_digest(&c, &out->binding) &&
+           !take_digest(&c, &out->run) && !take_digest(&c, &out->session) &&
+           !take_word(&c, &out->slot) && out->slot < BUILD_SLOTS && !take_digest(&c, &out->blind);
+}
+
+/* Read the entry with the name KEY. It must have KEY and BINDING. Each other
+   entry counts as missing: the result is 0, and OUT has only zero bytes. */
+static int read_link_entry(int state, const ZkDigest *key, const ZkDigest *binding, LinkEntry *out)
+{
+    unsigned char file[LINK_ENTRY_BYTES];
+    unsigned used;
+    Digest name;
+    int dir, ok = 0;
+    air_hex(*key, &name);
+    if (fs_directory(state, "links", 0, &dir) == FS_OK) {
+        ok = fs_read(dir, name.hex, file, sizeof(file), &used) == FS_OK &&
+             used == sizeof(file) && find_name(dir, name.hex) == SV_OK &&
+             take_link_entry(file, out) && !memcmp(out->key.bytes, key->bytes, 32) &&
+             !memcmp(out->binding.bytes, binding->bytes, 32);
+        close(dir);
+    }
+    wipe(file, sizeof(file));
+    if (!ok)
+        wipe(out, sizeof(*out));
+    return ok;
+}
+
+/* The key and the output binding B of an action that is done. */
+static int row_binding(const ActionRecord *row, ZkDigest *key, ZkDigest *binding)
+{
+    ZkDigest files[BUILD_OUTPUTS];
+    unsigned j;
+    if (!row || row->count > BUILD_OUTPUTS || !air_from_hex(&row->key, key))
+        return 0;
+    for (j = 0; j < row->count; ++j)
+        if (!air_from_hex(&row->outputs[j].digest, &files[j]))
+            return 0;
+    air_binding(key, files, row->count, binding);
+    return 1;
+}
+
+/* Read the entry of each hit. An entry with another B than the hit is missing. */
+static void load_links(int state, const BuildGraph *g, const LiveRun *run, SessionWork *w)
+{
+    unsigned i;
+    for (i = 0; i < g->count; ++i) {
+        ZkDigest key, binding;
+        if (g->key[i] == i && (run->hits >> i & 1) &&
+            row_binding(live_outputs(g, run, i), &key, &binding) &&
+            read_link_entry(state, &key, &binding, &w->link[i]))
+            w->linked |= 1u << i;
+    }
+}
+
+/* The number of links, then one link for each hit in slot order. The slot in the
+   maker comes from the entry. */
+static unsigned char *add_links(unsigned char *p, const SessionDraft *d)
+{
+    const BuildGraph *g = &d->witness.graph;
+    unsigned char *count = p;
+    unsigned i, n = 0;
+    p += 4;
+    for (i = 0; i < g->count; ++i) {
+        if (g->key[i] != i || d->choices.step[i].decision != AIR_HIT)
+            continue;
+        p = add_word(p, i);
+        p = add_bytes(p, d->from[i].run.bytes, 32);
+        p = add_bytes(p, d->from[i].session.bytes, 32);
+        p = add_word(p, d->from[i].slot);
+        ++n;
+    }
+    add_word(count, n);
+    return p;
+}
+
+/* The whole file. The main root, the last 32 bytes, stays zero. */
 static AirError statement_bytes(const ZkDigest *run, const SessionDraft *d, SvBytes *out)
 {
     unsigned char *p = calloc(1, SV_STATEMENT_CAP);
@@ -702,7 +961,7 @@ static AirError statement_bytes(const ZkDigest *run, const SessionDraft *d, SvBy
     p = add_word(p, (uint32_t)n) + n;
     p = add_word(p, d->tags.count);
     p = add_bytes(p, d->tags.tag, d->tags.count*sizeof(d->tags.tag[0]));
-    p = add_word(p, 0) + 32;
+    p = add_links(p, d) + 32;
     out->n = (size_t)(p - out->p);
     return AIR_OK;
 }
@@ -747,6 +1006,7 @@ static AirError prove_draft(const SessionWork *w, const BuildGraph *g, const Liv
     if (!e)
         e = session_commit(g, run, &d->choices, &d->witness, &d->statement, &d->receipt);
     if (!e) {
+        use_links(w, d);
         session_tags(g, &d->receipt, &d->links, &d->tags);
         e = statement_bytes(&w->run, d, &made->statement);
     }
@@ -761,12 +1021,36 @@ static AirError prove_draft(const SessionWork *w, const BuildGraph *g, const Liv
     return e;
 }
 
+/* The draft is cleared before the store, so the entries keep the link blinders.
+   Blinder k is that of tag k. A hit writes no entry. */
+static void keep_links(const ZkDigest *run, const SessionDraft *d, SessionProof *made)
+{
+    const BuildGraph *g = &d->witness.graph;
+    unsigned i, k = 0;
+    for (i = 0; i < g->count; ++i) {
+        LinkEntry *l = &made->links.entry[made->links.count];
+        if (g->key[i] != i)
+            continue;
+        if (d->choices.step[i].decision != AIR_HIT) {
+            l->key = d->receipt.key[i];
+            l->binding = d->receipt.binding[i];
+            l->run = *run;
+            l->session = made->digest.digest;
+            l->slot = i;
+            l->blind = d->links.blind[k];
+            ++made->links.count;
+        }
+        ++k;
+    }
+}
+
 static void drop_proof(SessionProof *made)
 {
     free(made->statement.p);
     free(made->proof.data);
     memset(&made->statement, 0, sizeof(made->statement));
     memset(&made->proof, 0, sizeof(made->proof));
+    wipe(&made->links, sizeof(made->links));
 }
 
 /* After a fault there is no statement and no proof. The mark of an interrupt
@@ -780,6 +1064,8 @@ static AirError session_prove(const SessionWork *w, const BuildGraph *g, const L
     made->stop = o->stop;
     if (d) {
         e = prove_draft(w, g, run, o, d, made);
+        if (!e)
+            keep_links(&w->run, d, made);
         wipe(d, sizeof(*d));
     }
     free(d);
@@ -866,8 +1152,30 @@ static void release_signals(const SignalHold *old)
     sigprocmask(SIG_SETMASK, &old->mask, NULL);
 }
 
+static FsCode link_writer(int fd, void *arg)
+{
+    return fs_bytes(fd, arg, LINK_ENTRY_BYTES);
+}
+
+/* The proof file is in its place. So a fault or an interrupt does not change the
+   result, and the next entry follows. */
+static void store_links(int state, const LinkEntries *links)
+{
+    unsigned char file[LINK_ENTRY_BYTES];
+    char path[LINK_PATH];
+    unsigned i;
+    for (i = 0; i < links->count; ++i) {
+        link_file(&links->entry[i].key, path);
+        link_entry_bytes(&links->entry[i], file);
+        fs_atomic(state, path, 0600, link_writer, file);
+    }
+    wipe(file, sizeof(file));
+}
+
 /* The caller holds the writer lock. Check both names before writing either
-   file. Then a proof present after a late fault came from this store. */
+   file. Then a proof present after a late fault came from this store. The link
+   entries come before the signals that wait, because one of these can end the
+   process. */
 static int store_session(int state, const Digest *id, const SessionProof *made)
 {
     SignalHold old;
@@ -888,7 +1196,9 @@ static int store_session(int state, const Digest *id, const SessionProof *made)
     ok = fs_atomic(state, statement, 0600, session_writer, &s) == FS_OK &&
          (fs_atomic(state, proof, 0600, session_writer, &b) == FS_OK ||
           session_file(state, proof) == FS_OK);
-    if (!ok)
+    if (ok)
+        store_links(state, &made->links);
+    else
         fs_remove(state, statement);
     release_signals(&old);
     return ok;
@@ -949,7 +1259,7 @@ static NoProof no_proof(const SessionWork *w, const BuildGraph *g, const LiveRun
         return NP_ROWS;
     if (candidate_absent(g, run))
         return NP_CANDIDATE;
-    if (link_missing(g, run))
+    if (link_missing(w, g, run))
         return NP_LINK;
     if (!*fault && !w->listed)
         *fault = AIR_WITNESS;
@@ -972,9 +1282,11 @@ int session_end(SessionWork *w, BuildTree *tree, const BuildGraph *g, const RunO
     sigset_t old;
     SessionProof made = {0};
     AirError fault = AIR_OK;
-    NoProof reason = no_proof(w, g, run, &fault);
+    NoProof reason;
     Digest id, digest;
     air_hex(w->run, &id);
+    load_links(tree->state, g, run, w);
+    reason = no_proof(w, g, run, &fault);
     if (reason == NP_NONE)
         reason = make_session(w, tree, g, run, o, &id, &made, &fault);
     reply_begin(&old);
@@ -988,6 +1300,7 @@ int session_end(SessionWork *w, BuildTree *tree, const BuildGraph *g, const RunO
     }
     reply_end(&old);
     drop_proof(&made);
+    wipe(w->link, sizeof(w->link));
     free(w);
     return reason == NP_NONE ? 0 :
            reason == NP_INTERRUPTED || reason == NP_STOPPED ? 130 : 1;

@@ -524,6 +524,20 @@ static int made_read(const char *work, const char *run, const char *kind, Blob *
     return ok;
 }
 
+static int slot_hit(Links links, size_t slot)
+{
+    return links == LINKS_USED || (links == LINKS_MIXED && !slot);
+}
+
+/* The number of hits before this slot. For a hit it is the index of its link. */
+static size_t hits_before(Links links, size_t slot)
+{
+    size_t i, hits = 0;
+    for (i = 0; i < slot; ++i)
+        hits += slot_hit(links, i) ? 1 : 0;
+    return hits;
+}
+
 /* One link of a statement, 72 bytes. The maker has the same graph, so the slot
    in the maker is the same slot. */
 static int link_is(const Blob *b, size_t at, size_t slot, const Session *maker)
@@ -537,29 +551,31 @@ static int link_is(const Blob *b, size_t at, size_t slot, const Session *maker)
 /* The options and the decisions of the S9 statement, see docs/AIR.md. A hit is
    1, one start is 2 and the repeat check is 3. No target with a proof has a
    candidate, so each found mask is 0. */
-static const char *options_fault(const Blob *b, size_t at, int args, int hit)
+static const char *options_fault(const Blob *b, size_t at, const Step *s)
 {
-    size_t force = args & ARG_FORCE ? 1 : 0, repeat = args & ARG_DET ? 1 : 0;
-    size_t decision = hit ? 1 : repeat ? 3 : 2, i;
+    size_t force = s->args & ARG_FORCE ? 1 : 0, repeat = s->args & ARG_DET ? 1 : 0;
+    size_t ran = repeat ? 3 : 2, want, i;
     int ok = 1;
     if (word_at(b, at) != 0)
         return "the S9 statement has a wrong mode";
     if (word_at(b, at + 4) != force || word_at(b, at + 8) != repeat)
         return "the S9 statement has a wrong force or repeat word";
-    for (i = 0; i < SLOTS; ++i)
-        ok = ok && word_at(b, at + 12 + 8*i) == (i < ACTIONS ? decision : 0)
-          && word_at(b, at + 16 + 8*i) == 0;
+    for (i = 0; i < SLOTS; ++i) {
+        want = i >= ACTIONS ? 0 : slot_hit(s->links, i) ? 1 : ran;
+        ok = ok && word_at(b, at + 12 + 8*i) == want && word_at(b, at + 16 + 8*i) == 0;
+    }
     return ok ? NULL : "the S9 statement has a wrong decision or found mask";
 }
 
-/* Fields 1 to 9 of a session statement. Without a maker it has no link. The
-   test looks only at the magic and the options of the S9 statement. */
-static const char *statement_fault(const Blob *b, int args, const Session *now,
+/* Fields 1 to 9 of a session statement. It has a link to the maker for each hit
+   of the step. The test looks only at the magic and the options of the S9
+   statement. */
+static const char *statement_fault(const Blob *b, const Step *s, const Session *now,
                                    const Session *maker)
 {
     unsigned char run[32];
     const char *why;
-    size_t n, links = maker ? ACTIONS : 0, at, i;
+    size_t n, links = hits_before(s->links, ACTIONS), at, i;
     int ok = 1;
     if (b->n < 88 || memcmp(b->p, "KILNSES1\1\0\0", 12))
         return "the statement has a wrong magic or version";
@@ -570,14 +586,16 @@ static const char *statement_fault(const Blob *b, int args, const Session *now,
         return "the statement has a wrong length";
     if (memcmp(b->p + 48, "KILNAIR1", 8))
         return "the statement has no S9 statement";
-    why = options_fault(b, 48 + n - S9_TAIL, args, maker != NULL);
+    why = options_fault(b, 48 + n - S9_TAIL, s);
     if (why)
         return why;
     at = 52 + n + 32*ACTIONS;
     if (word_at(b, 48 + n) != ACTIONS || word_at(b, at) != links)
         return "the statement has a wrong number of actions or links";
-    for (i = 0; i < links; ++i)
-        ok = ok && link_is(b, at + 4 + 72*i, i, maker);
+    for (i = 0; i < ACTIONS; ++i) {
+        ok = ok && (!slot_hit(s->links, i)
+                    || link_is(b, at + 4 + 72*hits_before(s->links, i), i, maker));
+    }
     return ok ? NULL : "a link of the statement is not to the maker";
 }
 
@@ -594,7 +612,8 @@ static const char *proof_fault(const Blob *b, const Session *now)
 }
 
 /* The two files of the session that the line shows. */
-static const char *pair_fault(const char *work, int args, Session *now, const Session *maker)
+static const char *pair_fault(const char *work, const Step *step, Session *now,
+                              const Session *maker)
 {
     const char *why = NULL;
     Blob s = {NULL, 0}, p = {NULL, 0};
@@ -605,7 +624,7 @@ static const char *pair_fault(const char *work, int args, Session *now, const Se
         hash_text(hash, &s);
         hash_text(now->proof, &p);
         why = strcmp(hash, now->session) ? "the session digest is not that of the statement"
-                                         : statement_fault(&s, args, now, maker);
+                                         : statement_fault(&s, step, now, maker);
     }
     if (!why)
         why = proof_fault(&p, now);
@@ -684,11 +703,14 @@ static const char *sessions_fault(const Track *t)
     return ok ? NULL : "there is one more file in the sessions directory";
 }
 
-/* The index of the entry with this slot in the maker, or ENTRY_MAX. */
-static unsigned link_slot(const Entries *e, size_t slot)
+/* The index of the entry with this maker and this slot in it, or ENTRY_MAX. Two
+   sessions can each have an entry with the same slot. */
+static unsigned link_slot(const Entries *e, size_t slot, const Session *maker)
 {
-    unsigned i = 0;
-    while (i < e->count && (e->bytes[i].n != LINK_SIZE || word_at(&e->bytes[i], 136) != slot))
+    unsigned char run[32];
+    unsigned i = hex_bytes(maker->run, run) ? 0 : e->count;
+    while (i < e->count && (e->bytes[i].n != LINK_SIZE || word_at(&e->bytes[i], 136) != slot
+                            || memcmp(e->bytes[i].p + 72, run, 32)))
         ++i;
     return i < e->count ? i : ENTRY_MAX;
 }
@@ -708,12 +730,21 @@ static const char *link_fault(const Entries *e, unsigned i, const Session *now)
     return sealed(b) ? NULL : "a link entry has a wrong last field";
 }
 
-static int name_in(const Entries *e, const char *name)
+/* The index of the entry with this name, or ENTRY_MAX. */
+static unsigned link_name(const Entries *e, const char *name)
 {
     unsigned i = 0;
     while (i < e->count && strcmp(e->name[i], name))
         ++i;
-    return i < e->count;
+    return i < e->count ? i : ENTRY_MAX;
+}
+
+/* The old entry i is there with the same name, bytes and mode. */
+static int link_stays(const Entries *found, const Entries *before, unsigned i)
+{
+    unsigned k = link_name(found, before->name[i]);
+    return k < ENTRY_MAX && found->mode[k] == before->mode[i]
+        && blob_same(&found->bytes[k], &before->bytes[i]);
 }
 
 /* One entry of this session for each action, with the names from before. */
@@ -724,18 +755,41 @@ static const char *entries_fault(const Entries *found, const Entries *before, co
     for (i = 0; !why && i < found->count; ++i)
         why = link_fault(found, i, now);
     for (i = 0; !why && i < ACTIONS; ++i)
-        why = link_slot(found, i) < ENTRY_MAX ? NULL : "no link entry has the slot of an action";
+        why = link_slot(found, i, now) < ENTRY_MAX ? NULL
+                                                   : "no link entry has the slot of an action";
     for (i = 0; !why && i < before->count; ++i)
-        why = name_in(found, before->name[i]) ? NULL : "a link entry has a new name";
+        why = link_name(found, before->name[i]) < ENTRY_MAX ? NULL
+                                                            : "a link entry has a new name";
     return why;
 }
 
-static const char *links_new_fault(Track *t, const Session *now)
+/* Each old entry, and one new entry of this session for each action that ran. */
+static const char *entries_mixed_fault(const Entries *found, const Entries *before,
+                                       const Session *now, Links links)
+{
+    const size_t ran = ACTIONS - hits_before(links, ACTIONS);
+    const char *why = NULL;
+    unsigned i;
+    if (found->count != before->count + ran)
+        why = "not one new link entry for each action that ran";
+    for (i = 0; !why && i < before->count; ++i)
+        why = link_stays(found, before, i) ? NULL : "an old link entry is gone or changed";
+    for (i = 0; !why && i < found->count; ++i)
+        why = link_name(before, found->name[i]) < ENTRY_MAX ? NULL : link_fault(found, i, now);
+    for (i = 0; !why && i < ACTIONS; ++i) {
+        if (!slot_hit(links, i) && link_slot(found, i, now) == ENTRY_MAX)
+            why = "no new link entry has the slot of an action that ran";
+    }
+    return why;
+}
+
+static const char *links_new_fault(Track *t, const Session *now, Links links)
 {
     const char *why = "the link entries cannot be read";
     Entries found;
     if (entries_read(t->work, LINKS_DIR, &found))
-        why = entries_fault(&found, &t->links, now);
+        why = links == LINKS_MIXED ? entries_mixed_fault(&found, &t->links, now, links)
+                                   : entries_fault(&found, &t->links, now);
     else
         fault[0] = 0;
     if (why) {
@@ -783,26 +837,27 @@ static int tag_is(const unsigned char *tag, const Blob *entry)
 /* The index of the entry of action i of this statement, or ENTRY_MAX. On a hit
    the slot in the maker can differ from i. The link of the action has the same
    68 bytes as the entry: the maker, its session digest and the slot there. */
-static unsigned tag_entry(const Blob *b, const Entries *e, size_t i, int hit)
+static unsigned tag_entry(const Blob *b, const Entries *e, size_t i, const Session *now,
+                          Links links)
 {
-    const size_t link = 56 + word_at(b, 44) + 32*ACTIONS + 72*i;
+    const size_t link = 56 + word_at(b, 44) + 32*ACTIONS + 72*hits_before(links, i);
     unsigned k = 0;
-    if (!hit)
-        return link_slot(e, i);
+    if (!slot_hit(links, i))
+        return link_slot(e, i, now);
     while (k < e->count && (e->bytes[k].n != LINK_SIZE
                             || memcmp(e->bytes[k].p + 72, b->p + link + 4, 68)))
         ++k;
     return k < e->count ? k : ENTRY_MAX;
 }
 
-static const char *tags_fault(const Blob *b, const Entries *e, int hit)
+static const char *tags_fault(const Blob *b, const Entries *e, const Session *now, Links links)
 {
     const size_t tags = 52 + word_at(b, 44);
     size_t i;
     unsigned k;
     int ok = 1;
     for (i = 0; ok && i < ACTIONS; ++i) {
-        k = tag_entry(b, e, i, hit);
+        k = tag_entry(b, e, i, now, links);
         ok = k < ENTRY_MAX && tag_is(b->p + tags + 32*i, &e->bytes[k]);
     }
     return ok ? NULL : "the link tag of an action is not that of its link entry";
@@ -831,7 +886,15 @@ static const char *starts_fault(const Blob *b, const Blob *reply)
 
 static const char *links_fault(const Step *s, Track *t, const Session *now)
 {
-    return s->links == LINKS_NEW ? links_new_fault(t, now) : links_same_fault(t);
+    switch (s->links) {
+    case LINKS_SAME:
+    case LINKS_USED:
+        return links_same_fault(t);
+    case LINKS_NEW:
+    case LINKS_MIXED:
+        return links_new_fault(t, now, s->links);
+    }
+    return "unknown links";
 }
 
 /* The rules of a step with a proof that also need the reply or the link entries.
@@ -847,7 +910,7 @@ static const char *rules_fault(const Step *s, Track *t, const Session *now, cons
     if (!why)
         why = links_fault(s, t, now);
     if (!why && s->links != LINKS_SAME)
-        why = tags_fault(&b, &t->links, s->links == LINKS_USED);
+        why = tags_fault(&b, &t->links, now, s->links);
     blob_free(&b);
     return why;
 }
@@ -861,15 +924,15 @@ static int run_is_new(const Track *t, const Session *now)
     return ok;
 }
 
-/* The files after a step with a good session line. */
+/* The files after a step with a good session line. The maker of each link is the
+   first session, because a hit makes no new entry. */
 static const char *files_fault(const Step *s, Track *t, Session *now, const Blob *out)
 {
-    const Session *maker = s->links == LINKS_USED ? &t->seen[0] : NULL;
     const char *why = run_is_new(t, now) ? NULL : "the run identifier is not new";
     if (!why && now->session[0])
-        why = pair_fault(t->work, s->args, now, maker);
+        why = pair_fault(t->work, s, now, &t->seen[0]);
     /* A proof with links needs --record, which is a later unit. */
-    if (!why && now->session[0] && !maker)
+    if (!why && now->session[0] && !hits_before(s->links, ACTIONS))
         why = verify_fault(t->work, now);
     if (!why)
         why = now->session[0] ? rules_fault(s, t, now, out) : links_fault(s, t, now);
@@ -972,7 +1035,7 @@ static const char *after_fault(const char *work, const Row *row, const Entries *
     return "unknown check";
 }
 
-/* The change of the link entry of slot 0 after step 1. */
+/* The change after step 1: the link entry of slot 0, or source 2. */
 
 static int bytes_change(Track *t, unsigned i, const char *dir, const char *edit)
 {
@@ -1009,13 +1072,15 @@ static int mode_change(Track *t, unsigned i, const char *dir, unsigned mode)
     return 1;
 }
 
-static int change_apply(const Row *row, Track *t)
+static int change_apply(const Row *row, Track *t, const char *other)
 {
     const Change *c = &row->change;
-    unsigned i = link_slot(&t->links, 0);
+    unsigned i = link_slot(&t->links, 0, &t->seen[0]);
     char dir[S12_PATH];
     if (c->kind == CHANGE_NONE)
         return 1;
+    if (c->kind == CHANGE_SOURCE)
+        return source_put(t->work, 2, 2) && source_put(other, 2, 2);
     if (i == ENTRY_MAX || !path_join(dir, sizeof(dir), t->work, LINKS_DIR))
         return setup_fault("no link entry with slot 0", row->name);
     return c->kind == CHANGE_BYTES ? bytes_change(t, i, dir, c->edit)
@@ -1105,7 +1170,7 @@ static int row_run(const Row *row)
       && entries_read(work, ACTIONS_DIR, &before);
     for (i = 0; ok && i < STEPS; ++i) {
         ok = !row->step[i].limit_ms || step_run(row, i, &t, other);
-        ok = ok && (i || change_apply(row, &t));
+        ok = ok && (i || change_apply(row, &t, other));
     }
     ok = ok && after_run(row, work, &before);
     entries_free(&before);
@@ -1187,71 +1252,278 @@ static int control_run(void)
     return work_make(work, "control") && plain_build(work, GRAPH, "two", SHOWN_CONTROL);
 }
 
-/* The controls of the two rules that only a row with a proof can show. The test
+/* The controls of the rules that only a row with a proof can show. The test
    makes the bytes: a statement with the smallest S9 statement, the link entries
    and the build reply. */
 
-enum { RULE_TAGS = 52 + S9_TAIL, RULE_LINKS = RULE_TAGS + 32*ACTIONS + 4 };
-enum { RULE_SIZE = RULE_LINKS + 72*ACTIONS + 32 };
+enum { RULE_S9 = 8 + S9_TAIL, RULE_DECISIONS = 48 + 8 + 12, RULE_TAGS = 52 + RULE_S9 };
+enum { RULE_LINKS = RULE_TAGS + 32*ACTIONS + 4, RULE_SIZE = RULE_LINKS + 72*ACTIONS + 32 };
 
-static unsigned char rule_statement[RULE_SIZE], rule_entry[ACTIONS][LINK_SIZE];
+static unsigned char rule_statement[RULE_SIZE], rule_bytes[ACTIONS + 1][LINK_SIZE];
+/* The maker of each hit, and the session of the statement. */
+static Session rule_maker, rule_now;
 
-/* Entry k is that of action i. On a hit its slot in the maker is k and not i. */
-static void rule_make(Blob *b, Entries *e, int hit)
+static void rule_session(Session *s, char run, char session)
 {
+    memset(s->run, run, 64);
+    memset(s->session, session, 64);
+}
+
+/* The entry of action i. The mixed case has an old entry before it. */
+static unsigned rule_index(Links links, unsigned i)
+{
+    return links == LINKS_MIXED ? i + 1 : ACTIONS - 1 - i;
+}
+
+static void rule_entry(Entries *e, unsigned k, const Session *maker, unsigned slot,
+                       unsigned action)
+{
+    unsigned char *p = rule_bytes[k];
+    memset(e->name[k], '0' + k, 64);
+    e->name[k][64] = 0;
+    e->bytes[k].p = p;
+    e->bytes[k].n = LINK_SIZE;
+    e->mode[k] = 0600;
+    memcpy(p, "KILNLNK1", 8);
+    hex_bytes(e->name[k], p + 8);
+    memset(p + 40, 'A' + action, 32);
+    hex_bytes(maker->run, p + 72);
+    hex_bytes(maker->session, p + 104);
+    p[136] = (unsigned char)slot;
+    memset(p + 140, 'a' + action, 32);
+    digest_of(p, LINK_SIZE - 32, p + LINK_SIZE - 32);
+}
+
+/* If each action is a hit, its slot in the maker is the index k and not i. The
+   old entry of the mixed case has the slot of the action that ran. */
+static void rule_make(Blob *b, Entries *e, Links links)
+{
+    const size_t hits = hits_before(links, ACTIONS);
     unsigned char text[68], *link = rule_statement + RULE_LINKS;
     unsigned i, k;
+    int hit;
     memset(rule_statement, 0, sizeof(rule_statement));
-    memset(rule_entry, 0, sizeof(rule_entry));
+    memset(rule_bytes, 0, sizeof(rule_bytes));
+    rule_session(&rule_maker, 'a', 'b');
+    rule_session(&rule_now, 'c', 'd');
+    memcpy(rule_statement, "KILNSES1\1\0\0", 12);
+    hex_bytes(rule_now.run, rule_statement + 12);
+    rule_statement[44] = RULE_S9;
+    memcpy(rule_statement + 48, "KILNAIR1", 8);
+    rule_statement[RULE_TAGS - 4] = ACTIONS;
+    rule_statement[RULE_LINKS - 4] = (unsigned char)hits;
     memcpy(text, "K12T", 4);
-    rule_statement[44] = S9_TAIL;
     for (i = 0; i < ACTIONS; ++i) {
-        k = ACTIONS - 1 - i;
+        hit = slot_hit(links, i);
+        k = rule_index(links, i);
+        rule_statement[RULE_DECISIONS + 8*i] = hit ? 1 : 2;
         memset(text + 4, 'a' + i, 32);
         memset(text + 36, 'A' + i, 32);
         digest_of(text, sizeof(text), rule_statement + RULE_TAGS + 32*i);
-        memset(rule_entry[k] + 40, 'A' + i, 32);
-        memset(rule_entry[k] + 72, 'm', 64);
-        memset(rule_entry[k] + 140, 'a' + i, 32);
-        rule_entry[k][136] = (unsigned char)(hit ? k : i);
+        rule_entry(e, k, hit ? &rule_maker : &rule_now, links == LINKS_USED ? k : i, i);
         if (hit) {
-            link[72*i] = (unsigned char)i;
-            memset(link + 72*i + 4, 'm', 64);
-            link[72*i + 68] = (unsigned char)k;
+            link[0] = (unsigned char)i;
+            memcpy(link + 4, rule_bytes[k] + 72, 68);
+            link += 72;
         }
-        e->bytes[k].p = rule_entry[k];
-        e->bytes[k].n = LINK_SIZE;
     }
-    e->count = ACTIONS;
+    if (links == LINKS_MIXED)
+        rule_entry(e, 0, &rule_maker, 1, ACTIONS);
+    e->count = links == LINKS_MIXED ? ACTIONS + 1 : ACTIONS;
     b->p = rule_statement;
-    b->n = sizeof(rule_statement);
+    b->n = RULE_LINKS + 72*hits + 32;
 }
 
-static int tag_change_seen(unsigned char *byte, const Blob *b, const Entries *e, int hit)
+static int tag_change_seen(unsigned char *byte, const Blob *b, const Entries *e, Links links)
 {
     int seen;
     *byte ^= 1;
-    seen = tags_fault(b, e, hit) != NULL;
+    seen = tags_fault(b, e, &rule_now, links) != NULL;
     *byte ^= 1;
     return seen;
 }
 
-/* One byte changes: in the last tag, in B, in the slot and in l. */
-static int tags_control(void)
+/* One byte changes for each action: in the tag, in B, in the maker, in the slot
+   and in l. */
+static int tags_case_good(Links links)
 {
+    static const unsigned char at[] = {71, 72, 136, 140};
     static Entries e;
     Blob b;
-    int hit, ok = 1;
-    for (hit = 0; hit < 2; ++hit) {
-        rule_make(&b, &e, hit);
-        ok = ok && !tags_fault(&b, &e, hit)
-          && tag_change_seen(rule_statement + RULE_TAGS + 32*ACTIONS - 1, &b, &e, hit)
-          && tag_change_seen(rule_entry[0] + 71, &b, &e, hit)
-          && tag_change_seen(rule_entry[0] + 136, &b, &e, hit)
-          && tag_change_seen(rule_entry[0] + 140, &b, &e, hit);
+    unsigned i, j;
+    int ok;
+    rule_make(&b, &e, links);
+    ok = !tags_fault(&b, &e, &rule_now, links);
+    for (i = 0; i < ACTIONS; ++i) {
+        ok = ok && tag_change_seen(rule_statement + RULE_TAGS + 32*i + 31, &b, &e, links);
+        for (j = 0; j < COUNT(at); ++j)
+            ok = ok && tag_change_seen(rule_bytes[rule_index(links, i)] + at[j], &b, &e, links);
     }
+    return ok;
+}
+
+static int tags_control(void)
+{
+    static const Links kinds[] = {LINKS_NEW, LINKS_USED, LINKS_MIXED};
+    unsigned i;
+    int ok = 1;
+    for (i = 0; i < COUNT(kinds); ++i) {
+        if (!tags_case_good(kinds[i])) {
+            printf("SETUP tags: the rule of the link tags has a wrong result for case %u\n", i);
+            ok = 0;
+        }
+    }
+    return ok;
+}
+
+/* A control needs the exact reason, so that no other rule hides the fault. */
+static int reason_good(const char *control, unsigned i, const char *why, const char *want)
+{
+    int ok = why && want ? !strcmp(why, want) : why == want;
     if (!ok)
-        puts("SETUP tags: the rule of the link tags has a wrong result");
+        printf("SETUP %s: case %u has the result: %s\n", control, i, why ? why : "no fault");
+    return ok;
+}
+
+#define BAD_LENGTH "the statement has a wrong length"
+#define BAD_DECISION "the S9 statement has a wrong decision or found mask"
+#define BAD_NUMBER "the statement has a wrong number of actions or links"
+#define BAD_LINK "a link of the statement is not to the maker"
+
+typedef struct {
+    Links made;         /* the bytes are those of this kind of step */
+    Step step;          /* the step that the rule gets */
+    unsigned at, size;  /* the bytes that change */
+    unsigned char mask;
+    const char *reason; /* NULL: no fault */
+} StatementCase;
+
+/* The mask 44 gives the run and the digest of a second session. */
+static const StatementCase statement_cases[] = {
+    {LINKS_NEW, FIRST, 0, 0, 0, NULL},
+    {LINKS_USED, LINKED, 0, 0, 0, NULL},
+    {LINKS_MIXED, MIXED, 0, 0, 0, NULL},
+    {LINKS_USED, LINKED, RULE_LINKS + 4, 64, 0x44, BAD_LINK},
+    {LINKS_USED, LINKED, RULE_LINKS + 76, 64, 0x44, BAD_LINK},
+    {LINKS_MIXED, MIXED, RULE_LINKS + 4, 64, 0x44, BAD_LINK},
+    {LINKS_MIXED, MIXED, RULE_LINKS, 1, 1, BAD_LINK},
+    {LINKS_MIXED, MIXED, RULE_LINKS + 68, 1, 1, BAD_LINK},
+    {LINKS_MIXED, MIXED, RULE_DECISIONS, 1, 3, BAD_DECISION},
+    {LINKS_MIXED, MIXED, RULE_DECISIONS + 8, 1, 3, BAD_DECISION},
+    {LINKS_MIXED, MIXED, RULE_LINKS - 4, 1, 3, BAD_NUMBER},
+    {LINKS_NEW, MIXED, 0, 0, 0, BAD_LENGTH},
+    {LINKS_USED, MIXED, 0, 0, 0, BAD_LENGTH},
+    {LINKS_MIXED, FIRST, 0, 0, 0, BAD_LENGTH},
+    {LINKS_MIXED, LINKED, 0, 0, 0, BAD_LENGTH}
+};
+
+/* The rule wants the same slot in the maker, so each link gets it here. */
+static int statement_control(void)
+{
+    static Entries e;
+    const StatementCase *c;
+    Blob b;
+    unsigned i, j;
+    int ok = 1;
+    for (i = 0; i < COUNT(statement_cases); ++i) {
+        c = statement_cases + i;
+        rule_make(&b, &e, c->made);
+        for (j = 0; j < hits_before(c->made, ACTIONS); ++j)
+            rule_statement[RULE_LINKS + 72*j + 68] = rule_statement[RULE_LINKS + 72*j];
+        for (j = 0; j < c->size; ++j)
+            rule_statement[c->at + j] ^= c->mask;
+        ok = reason_good("statement", i, statement_fault(&b, &c->step, &rule_now, &rule_maker),
+                         c->reason) && ok;
+    }
+    return ok;
+}
+
+#define BAD_OLD "an old link entry is gone or changed"
+
+typedef struct {
+    unsigned count;     /* the entries that are there. The new entry is the last one */
+    unsigned entry;     /* the entry that changes. 0: not used. 1: the hit. 2: new */
+    char digit;         /* its name has 64 times this digit */
+    unsigned mode;
+    unsigned at;        /* the byte that changes. The last field stays correct */
+    unsigned char mask;
+    const char *reason; /* NULL: no fault */
+} EntriesCase;
+
+static const EntriesCase entries_cases[] = {
+    {3, 0, '0', 0600, 0, 0, NULL},
+    {2, 0, '0', 0600, 0, 0, "not one new link entry for each action that ran"},
+    {3, 0, '9', 0600, 0, 0, BAD_OLD},
+    {3, 0, '0', 0600, 40, 1, BAD_OLD},
+    {3, 1, '1', 0600, 40, 1, BAD_OLD},
+    {3, 1, '1', 0400, 0, 0, BAD_OLD},
+    {3, 2, '2', 0600, 72, 1, "a link entry has a different maker"},
+    {3, 2, '2', 0600, 136, 1, "no new link entry has the slot of an action that ran"}
+};
+
+/* The mixed case. The entries from before are a copy of the first two. */
+static int entries_control(void)
+{
+    static unsigned char old[ACTIONS][LINK_SIZE];
+    static Entries found, before;
+    const EntriesCase *c;
+    unsigned char *p;
+    Blob b;
+    unsigned i, j;
+    int ok = 1;
+    for (i = 0; i < COUNT(entries_cases); ++i) {
+        c = entries_cases + i;
+        rule_make(&b, &found, LINKS_MIXED);
+        memcpy(old, rule_bytes, sizeof(old));
+        memcpy(&before, &found, sizeof(before));
+        before.count = ACTIONS;
+        for (j = 0; j < ACTIONS; ++j)
+            before.bytes[j].p = old[j];
+        found.count = c->count;
+        found.mode[c->entry] = c->mode;
+        memset(found.name[c->entry], c->digit, 64);
+        p = rule_bytes[c->entry];
+        p[c->at] ^= c->mask;
+        digest_of(p, LINK_SIZE - 32, p + LINK_SIZE - 32);
+        ok = reason_good("entries", i, entries_mixed_fault(&found, &before, &rule_now, LINKS_MIXED),
+                         c->reason) && ok;
+    }
+    return ok;
+}
+
+/* A plain build after the change: slot 0 is a hit and slot 1 starts. */
+static int change_seen(const char *work)
+{
+    Command c;
+    Outcome r;
+    int ok;
+    memset(&c, 0, sizeof(c));
+    c.file = GRAPH;
+    c.target = "two";
+    c.limit_ms = FAST_MS;
+    ok = build_run(work, &c, &r) && !r.code
+      && text_count(&r.out, "{\"slot\":0,\"status\":\"Ok\",\"starts\":0,") == 1
+      && text_count(&r.out, "{\"slot\":1,\"status\":\"Ok\",\"starts\":1,") == 1;
+    outcome_free(&r);
+    return ok;
+}
+
+/* The change of source 2 is in the case and in the twin. */
+static int change_control(void)
+{
+    static const Row row = {"change", PREP_NONE, GRAPH, "two", NULL, {FIRST, MIXED, NO_STEP},
+                            AFTER_ANY, {CHANGE_SOURCE, NULL, 0}};
+    char work[S12_PATH], other[S12_PATH];
+    Track t;
+    int ok;
+    memset(&t, 0, sizeof(t));
+    t.work = work;
+    ok = work_make(work, "change.case") && work_make(other, "change.twin")
+      && plain_build(work, GRAPH, "two", SHOWN_CONTROL)
+      && plain_build(other, GRAPH, "two", SHOWN_CONTROL) && change_apply(&row, &t, other)
+      && change_seen(work) && change_seen(other);
+    if (!ok)
+        puts("SETUP change: source 2 does not change in the case and in the twin");
     return ok;
 }
 
@@ -1284,9 +1556,9 @@ static int starts_case_good(const StartsCase *c)
                      "{\"slot\":0,\"status\":\"Ok\",\"starts\":%u,\"decision\":null},"
                      "{\"slot\":1,\"status\":\"Ok\",\"starts\":%u,\"decision\":null}]}\n",
                      c->total, c->starts[0], c->starts[1]);
-    rule_make(&b, &e, 0);
+    rule_make(&b, &e, LINKS_NEW);
     for (i = 0; i < ACTIONS; ++i)
-        rule_statement[60 + 8*i] = c->decision[i];
+        rule_statement[RULE_DECISIONS + 8*i] = c->decision[i];
     reply.p = (unsigned char *)text;
     reply.n = (size_t)n;
     return (starts_fault(&b, &reply) == NULL) == c->good;
@@ -1305,11 +1577,12 @@ static int starts_control(void)
     return ok;
 }
 
-/* Both controls run, so each one can show its fault. */
+/* Each control runs, so each one can show its fault. */
 static int rules_good(void)
 {
-    int tags = tags_control(), starts = starts_control();
-    return tags && starts;
+    int tags = tags_control(), starts = starts_control(), statement = statement_control();
+    int entries = entries_control(), change = change_control();
+    return tags && starts && statement && entries && change;
 }
 
 /* The two lists. Two rows of one case have a letter after the name. */

@@ -399,9 +399,11 @@ Chosen by the owner on 2026-12-21:
   and outcome table. The full hiding argument is open.
 - File digests are witness values in the statement by default. A mode
   proves SHA3-256 of files up to 135 bytes each inside the S9 AIR.
-- A hit refers to the proof that made its cache entry. S12 measures
-  recursive aggregation against one session proof per run with links by
-  commitment.
+- Each hit in a [session proof](SESSION.md#links) refers to a session
+  that ran the same action and got the same outputs. A later build can
+  write the cache entry again while the link still names that session.
+  S12 compares the cost of recursive aggregation with one session
+  proof per run with links by commitment.
 - `langc verify PROOF STATEMENT` is C99. The same check is an MCP tool
   and an HTTP route.
 

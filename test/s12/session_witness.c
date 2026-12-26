@@ -29,6 +29,7 @@ static AirError watched_verify(const AirStatement *s, const AirTags *tags,
 static FsCode watched_atomic(int root, const char *path, unsigned mode, FileWriter write_file,
                              void *arg);
 static FsCode watched_remove(int root, const char *path);
+static FsCode watched_read(int root, const char *path, void *bytes, unsigned cap, unsigned *used);
 static FsCode watched_recover(BuildTree *tree);
 static void watched_free(void *p);
 static int watched_flush(FILE *out);
@@ -38,6 +39,7 @@ static void note_print(void);
 #define air_verify_session watched_verify
 #define fs_atomic watched_atomic
 #define fs_remove watched_remove
+#define fs_read watched_read
 #define cache_recover watched_recover
 #define free watched_free
 #define fflush watched_flush
@@ -48,6 +50,7 @@ static void note_print(void);
 #undef fsync
 #undef fflush
 #undef free
+#undef fs_read
 #undef fs_remove
 #undef cache_recover
 #undef fs_atomic
@@ -74,7 +77,8 @@ typedef struct {
 static const char *const texts[FILES] = {"A", "B#old", "A", "AB", "A", "ABA"};
 static const ZkE test_pole = {{3}, {1}};
 static volatile sig_atomic_t halt_flag;
-static Trip cold, warm, again, mixed, partial, restored, twin, doubled, picked, spoiled;
+static Trip cold, warm, again, mixed, partial, restored, twin, doubled, picked, spoiled, early;
+static Trip linked;
 static AirWitness model;
 static AirOptions model_options;
 static AirCircuit *circuit;
@@ -490,6 +494,15 @@ static int same_digest(const ZkDigest *a, const ZkDigest *b)
     return !memcmp(a->bytes, b->bytes, sizeof(a->bytes));
 }
 
+static int holds(const unsigned char *data, size_t n, const ZkDigest *value)
+{
+    size_t i;
+    for (i = 0; i + sizeof(value->bytes) <= n; ++i)
+        if (!memcmp(data + i, value->bytes, sizeof(value->bytes)))
+            return 1;
+    return 0;
+}
+
 /* What the watched functions do. PROVE_FAULT gets a digest and then fails.
    PROVE_STOP sets the stop flag after the digest. With PROVE_REFUSED the prover
    gives a proof and the verifier refuses it. */
@@ -506,19 +519,32 @@ static unsigned given_count;
 static const unsigned char *given_draft;
 static int draft_clear; /* 1 only if all bytes were zero at the call of free */
 
+/* Two hits after a repeated action. Their entries come from other slots of the
+   maker, and those slots are not in order. */
+enum { LINKS = 2, LINKED_TAGS = 3, LINK_BYTES = 72 };
+static const unsigned hit_slot[LINKS] = {2, 3}, maker_slot[LINKS] = {5, 0};
+static LinkEntry maker[LINKS];
+static const unsigned char *given_work;
+static int work_clear; /* 1 only if it had no blinder of MAKER at the call of free */
+
 /* What happens in one watched call. FLUSH is the flush of the build reply, LINE
    the flush after the session line, PROOF the call that writes the proof file
    and SYNC the fsync of that file. OLD_FAULT is a fault of an earlier write:
    only the mark of stdout shows it. SYNC_TERM is SIGTERM and then a fault. LIMIT
-   is a file size limit in the call that writes the file of that name. */
+   is a file size limit in the call that writes the file of that name, for ENTRY
+   in the first call for a link entry. RENAMED_INT is SIGINT after the rename of
+   the proof file. */
 typedef enum {
     CALL_PLAIN, CALL_FLUSH_FAULT, CALL_FLUSH_OLD_FAULT, CALL_FLUSH_INT, CALL_LINE_INT,
     CALL_LINE_FAULT, CALL_PROOF_TERM, CALL_SYNC_INT, CALL_SYNC_FAULT, CALL_SYNC_TERM,
-    CALL_STATEMENT_LIMIT, CALL_PROOF_LIMIT
+    CALL_STATEMENT_LIMIT, CALL_PROOF_LIMIT, CALL_ENTRY_LIMIT, CALL_RENAMED_INT
 } CallMode;
 
 /* The points in the store where the test reads the mask. */
-enum { AT_SYNC = 1, AT_PROOF_SYNC = 2, AT_WRITE = 4, AT_PROOF_WRITE = 8, AT_REMOVE = 16 };
+enum {
+    AT_SYNC = 1, AT_PROOF_SYNC = 2, AT_WRITE = 4, AT_PROOF_WRITE = 8, AT_REMOVE = 16,
+    AT_ENTRY = 32
+};
 
 static CallMode call_mode;
 static int call_event; /* 1 only if the event of call_mode did happen */
@@ -529,7 +555,9 @@ static int end_marked; /* 1 only if stdout had the mark of a fault after session
 static int print_held; /* 1 only if SIGINT was blocked at the first print call */
 static long synced_size; /* the size of the proof file at its fsync */
 static volatile sig_atomic_t inside, removals;
-static volatile sig_atomic_t caught, caught_signal, caught_inside, caught_removals;
+static volatile sig_atomic_t writes; /* good writes of the two files and the link entries */
+static unsigned entry_calls; /* writes of a link entry, also those with a fault */
+static volatile sig_atomic_t caught, caught_signal, caught_inside, caught_removals, caught_writes;
 static volatile long caught_size; /* the size of the output file at the signal */
 static sigset_t case_mask;
 static int int_blocked; /* 1 only if the process blocks SIGINT before session_end */
@@ -558,6 +586,7 @@ static void take_signal(int sig)
     caught_signal = sig;
     caught_inside |= inside;
     caught_removals = removals;
+    caught_writes = writes;
     caught_size = output_size();
     halt_flag |= sig == SIGINT;
 }
@@ -720,7 +749,6 @@ static AirError watched_verify(const AirStatement *s, const AirTags *tags,
 typedef enum { WRITE_PLAIN, WRITE_STOP, WRITE_LOCK, WRITE_LATE_STOP, WRITE_LATE_FAULT } WriteMode;
 
 static WriteMode after_write;
-static unsigned writes;
 static int write_event; /* 1 only if the event of after_write did happen */
 
 /* Each session file has more than 10 bytes. Only the soft limit changes, so that
@@ -741,8 +769,11 @@ static FsCode watched_atomic(int root, const char *path, unsigned mode, FileWrit
 {
     FsCode code;
     struct rlimit old;
-    int limited = call_mode == (writes ? CALL_PROOF_LIMIT : CALL_STATEMENT_LIMIT);
-    unsigned at = after_write == WRITE_STOP || after_write == WRITE_LOCK ? 1 : 2;
+    int entry = !strncmp(path, "links/", 6);
+    int limited = entry ? call_mode == CALL_ENTRY_LIMIT && !entry_calls :
+                  call_mode == (writes ? CALL_PROOF_LIMIT : CALL_STATEMENT_LIMIT);
+    int at = after_write == WRITE_STOP || after_write == WRITE_LOCK ? 1 : 2;
+    entry_calls += entry;
     if (call_mode == CALL_PROOF_TERM && writes == 1)
         raise_inside(SIGTERM);
     if (limited)
@@ -750,7 +781,9 @@ static FsCode watched_atomic(int root, const char *path, unsigned mode, FileWrit
     code = fs_atomic(root, path, mode, write_file, arg);
     if (limited)
         NEED(!setrlimit(RLIMIT_FSIZE, &old));
-    note_store(writes ? AT_PROOF_WRITE : AT_WRITE);
+    if (call_mode == CALL_RENAMED_INT && writes == 1 && code == FS_OK)
+        raise_inside(SIGINT);
+    note_store(entry ? AT_ENTRY : writes ? AT_PROOF_WRITE : AT_WRITE);
     inside = 0;
     if (code != FS_OK || ++writes != at || after_write == WRITE_PLAIN)
         return code;
@@ -761,11 +794,26 @@ static FsCode watched_atomic(int root, const char *path, unsigned mode, FileWrit
     return after_write == WRITE_LATE_FAULT ? FS_IO : FS_OK;
 }
 
+/* What the buffer of fs_read has before the call, or NULL. */
+static const unsigned char *old_bytes;
+
+static FsCode watched_read(int root, const char *path, void *bytes, unsigned cap, unsigned *used)
+{
+    if (old_bytes)
+        memcpy(bytes, old_bytes, cap);
+    return fs_read(root, path, bytes, cap, used);
+}
+
 static void watched_free(void *p)
 {
     if (p && p == (const void *)given_draft) {
         draft_clear = all_same(p, sizeof(SessionDraft), 0);
         given_draft = NULL;
+    }
+    if (p && p == (const void *)given_work) {
+        work_clear = !holds(p, sizeof(SessionWork), &maker[0].blind) &&
+                     !holds(p, sizeof(SessionWork), &maker[1].blind);
+        given_work = NULL;
     }
     if (p && p == (const void *)proof_buffer && ++releases > 1)
         return;
@@ -871,6 +919,54 @@ static void tag_checks(void)
     note("S3 two tags for three slots", tags.count == 2);
     note("S3 tag 0 is that of slot 0", same_digest(&tags.tag[0], &want[0]));
     note("S3 tag 1 is that of slot 2", same_digest(&tags.tag[1], &want[1]));
+}
+
+/* A link entry of docs/SESSION.md, from slot 7 of its maker. OpenSSL gives the
+   same H for the first 172 bytes. The last byte of H is zero. So in a buffer that
+   was clear, only the length shows that the last byte of the file is absent. */
+static const unsigned char good_entry[204] = {
+    'K', 'I', 'L', 'N', 'L', 'N', 'K', '1',
+    0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf,
+    0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xbf,
+    0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f,
+    0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f,
+    0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
+    0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x00, 0x12,
+    0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x6b, 0x6c, 0x6d, 0x6e, 0x6f,
+    0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x7b, 0x7c, 0x7d, 0x7e, 0x7f,
+    7, 0, 0, 0,
+    0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xcb, 0xcc, 0xcd, 0xce, 0xcf,
+    0xd0, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xdb, 0xdc, 0xdd, 0xde, 0xdf,
+    0x22, 0xb3, 0x19, 0xd6, 0x90, 0x14, 0x2a, 0x4d, 0x48, 0x5b, 0x6e, 0xa3, 0x8b, 0x68, 0x6d, 0x64,
+    0xa5, 0xe5, 0x29, 0xc9, 0xf4, 0xa3, 0xcd, 0xa4, 0x99, 0xa4, 0x8e, 0xf3, 0x07, 0x27, 0x50, 0x00
+};
+
+/* Where the fields of an entry start. ENTRY_MOST is the longest file of a case. */
+enum {
+    ENTRY_KEY = 8, ENTRY_BINDING = 40, ENTRY_RUN = 72, ENTRY_SESSION = 104,
+    ENTRY_SLOT = 136, ENTRY_BLIND = 140, ENTRY_HASH = 172, ENTRY_MOST = 205
+};
+
+static void good_fields(LinkEntry *l)
+{
+    memset(l, 0, sizeof(*l));
+    memcpy(l->key.bytes, good_entry+ENTRY_KEY, sizeof(l->key.bytes));
+    memcpy(l->binding.bytes, good_entry+ENTRY_BINDING, sizeof(l->binding.bytes));
+    memcpy(l->run.bytes, good_entry+ENTRY_RUN, sizeof(l->run.bytes));
+    memcpy(l->session.bytes, good_entry+ENTRY_SESSION, sizeof(l->session.bytes));
+    l->slot = 7;
+    memcpy(l->blind.bytes, good_entry+ENTRY_BLIND, sizeof(l->blind.bytes));
+}
+
+static void entry_bytes_checks(void)
+{
+    unsigned char got[sizeof(good_entry)+4];
+    LinkEntry l;
+    good_fields(&l);
+    memset(got, 0xa5, sizeof(got));
+    link_entry_bytes(&l, got);
+    note("S10 the bytes of a link entry", !memcmp(got, good_entry, sizeof(good_entry)));
+    note("S10 no byte after the entry", all_same(got+sizeof(good_entry), 4, 0xa5));
 }
 
 static AirError fill_draft(void)
@@ -1194,6 +1290,210 @@ static void place_checks(const char *base)
     tree_close(&tree);
 }
 
+/* The name is the key of good_entry. */
+static const char entry_path[] =
+    "links/a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf";
+
+/* A change of good_entry in one byte, in the length or in the mode. */
+typedef struct {
+    const char *name;
+    unsigned at;      /* the byte at this place gets the value TO */
+    unsigned char to;
+    int again;        /* 1 if H is made again after the change */
+    size_t n;         /* the length of the file */
+    mode_t mode;
+    int good;
+} EntryCase;
+
+static const EntryCase entry_case[] = {
+    {"F31 a good entry", 0, 'K', 0, 204, 0600, 1},
+    {"F31 slot 0", ENTRY_SLOT, 0, 1, 204, 0600, 1},
+    {"F31 mode 0644", 0, 'K', 0, 204, 0644, 1},
+    {"F31 mode 0400", 0, 'K', 0, 204, 0400, 1},
+    {"F32 the first 203 bytes", 0, 'K', 0, 203, 0600, 0},
+    {"F32 203 bytes with their H", 0, 'K', 1, 203, 0600, 0},
+    {"F32 one more byte", 0, 'K', 0, 205, 0600, 0},
+    {"F32 205 bytes with their H", 0, 'K', 1, 205, 0600, 0},
+    {"F32 a wrong magic", 7, '2', 1, 204, 0600, 0},
+    {"F32 a wrong first byte of H", ENTRY_HASH, 0x23, 0, 204, 0600, 0},
+    {"F32 a wrong last byte of H", 203, 1, 0, 204, 0600, 0},
+    {"F32 the key of another name", ENTRY_KEY+31, 0xbe, 1, 204, 0600, 0},
+    {"F32 another output binding", ENTRY_BINDING+31, 0x5e, 1, 204, 0600, 0},
+    {"F32 slot 8", ENTRY_SLOT, 8, 1, 204, 0600, 0},
+    {"F32 a slot with its high bit", ENTRY_SLOT+3, 0x80, 1, 204, 0600, 0},
+    {"F32 mode 0000", 0, 'K', 0, 204, 0000, 0}
+};
+
+static void change_entry(const EntryCase *c, unsigned char *file)
+{
+    ZkDigest h;
+    memset(file, 0, ENTRY_MOST);
+    memcpy(file, good_entry, sizeof(good_entry));
+    file[c->at] = c->to;
+    if (c->again) {
+        h = zk_raw_hash(file, (ZkLength){c->n - sizeof(h.bytes)});
+        memcpy(file + c->n - sizeof(h.bytes), h.bytes, sizeof(h.bytes));
+    }
+}
+
+static void note_entry(const char *name, const char *part, int ok)
+{
+    char text[96];
+    snprintf(text, sizeof(text), "%s%s", name, part);
+    note(text, ok);
+}
+
+/* Before the call each byte of the output is one of the blinder. */
+static int read_known(int state, LinkEntry *out)
+{
+    LinkEntry want;
+    good_fields(&want);
+    memset(out, 0xc0, sizeof(*out));
+    return read_link_entry(state, &want.key, &want.binding, out);
+}
+
+/* A refusal has one result, for each cause. */
+static void note_missing(const char *name, int state)
+{
+    LinkEntry got;
+    note_entry(name, " counts as missing", !read_known(state, &got));
+    note_entry(name, " leaves no byte in the output", all_same(&got, sizeof(got), 0));
+}
+
+static int same_entry(const LinkEntry *a, const LinkEntry *b)
+{
+    return same_digest(&a->key, &b->key) && same_digest(&a->binding, &b->binding) &&
+           same_digest(&a->run, &b->run) && same_digest(&a->session, &b->session) &&
+           a->slot == b->slot && same_digest(&a->blind, &b->blind);
+}
+
+/* The last mode is always 0600, so the next case can write the file. */
+static int entry_stays(int state, const unsigned char *file, const EntryCase *c)
+{
+    int ok = kind_mode(state, entry_path, S_IFREG | c->mode);
+    ok &= !fchmodat(state, entry_path, 0600, 0);
+    return ok && file_is(state, entry_path, file, c->n) && names_in(state, "links") == 1;
+}
+
+static void entry_checks(const char *base)
+{
+    unsigned char file[ENTRY_MOST];
+    LinkEntry got, want;
+    BuildTree tree;
+    unsigned i;
+    int ok;
+    new_state(base, &tree);
+    NEED(!mkdirat(tree.state, "links", 0700));
+    good_fields(&want);
+    for (i = 0; i < sizeof(entry_case)/sizeof(*entry_case); ++i) {
+        const EntryCase *c = &entry_case[i];
+        change_entry(c, file);
+        put_bytes(tree.state, entry_path, file, c->n);
+        NEED(!fchmodat(tree.state, entry_path, c->mode, 0));
+        if (c->good) {
+            want.slot = file[ENTRY_SLOT];
+            ok = read_known(tree.state, &got);
+            note_entry(c->name, " is read", ok == 1 && same_entry(&got, &want));
+        } else {
+            note_missing(c->name, tree.state);
+        }
+        note_entry(c->name, " stays as it is", entry_stays(tree.state, file, c));
+    }
+    tree_close(&tree);
+}
+
+/* The path of NAME in the state directory of the last new_state. */
+static const char *state_path(const char *name)
+{
+    static char path[sizeof(workspace) + 112];
+    snprintf(path, sizeof(path), "%s/output/.kiln/%s", workspace, name);
+    return path;
+}
+
+enum { FIFO_LIMIT = 20 };
+
+/* No process opens the other end of a FIFO here, so an open that waits for it has
+   no end. The store holds SIGALRM too. So a child ends the test after FIFO_LIMIT
+   seconds. */
+static pid_t start_limit(const char *name)
+{
+    pid_t child, test = getpid();
+    NEED(!fflush(stdout));
+    child = fork();
+    NEED(child >= 0);
+    if (!child) {
+        sleep(FIFO_LIMIT);
+        if (getppid() == test) {
+            printf("FAIL %s, no end after %d s\n", name, FIFO_LIMIT);
+            fflush(stdout);
+            kill(test, SIGKILL);
+        }
+        _exit(1);
+    }
+    return child;
+}
+
+static void stop_limit(pid_t child)
+{
+    NEED(!kill(child, SIGKILL) && waitpid(child, NULL, 0) == child);
+}
+
+/* There is no regular file at the name. The reader makes and removes nothing. */
+static void entry_place_checks(const char *base)
+{
+    static const char target[] = "../good-entry";
+    const char *beside = target + 3;
+    char capitals[sizeof(entry_path)];
+    char to[sizeof(target)];
+    struct stat st;
+    BuildTree tree;
+    pid_t limit;
+    new_state(base, &tree);
+    note_missing("F33 no links directory", tree.state);
+    note("F33 no links directory is made", fstatat(tree.state, "links", &st, AT_SYMLINK_NOFOLLOW) &&
+         errno == ENOENT);
+    tree_close(&tree);
+
+    new_state(base, &tree);
+    NEED(!mkdirat(tree.state, "links", 0700));
+    note_missing("F33 an absent name", tree.state);
+    note("F33 an absent name stays absent", !names_in(tree.state, "links"));
+    memcpy(capitals, entry_path, sizeof(capitals));
+    capitals[sizeof("links/") - 1] = 'A';
+    put_bytes(tree.state, capitals, good_entry, sizeof(good_entry));
+    note_missing("F33 a good entry with a capital in its name", tree.state);
+    note("F33 the entry with a capital stays", names_in(tree.state, "links") == 1 &&
+         file_is(tree.state, capitals, good_entry, sizeof(good_entry)));
+    tree_close(&tree);
+
+    new_state(base, &tree);
+    NEED(!mkdirat(tree.state, "links", 0700));
+    put_bytes(tree.state, beside, good_entry, sizeof(good_entry));
+    NEED(!symlinkat(target, tree.state, entry_path));
+    note_missing("F33 a symbolic link to a good entry", tree.state);
+    note("F33 the symbolic link and its target stay",
+         readlinkat(tree.state, entry_path, to, sizeof(to)) == sizeof(target) - 1 &&
+         !memcmp(to, target, sizeof(target) - 1) &&
+         file_is(tree.state, beside, good_entry, sizeof(good_entry)));
+    tree_close(&tree);
+
+    new_state(base, &tree);
+    NEED(!mkdirat(tree.state, "links", 0700));
+    NEED(!mkdirat(tree.state, entry_path, 0700));
+    note_missing("F33 a directory as the name", tree.state);
+    note("F33 the directory stays", kind_mode(tree.state, entry_path, S_IFDIR | 0700));
+    tree_close(&tree);
+
+    new_state(base, &tree);
+    NEED(!mkdirat(tree.state, "links", 0700));
+    NEED(!mkfifo(state_path(entry_path), 0600));
+    limit = start_limit("F33 a FIFO as the name");
+    note_missing("F33 a FIFO as the name", tree.state);
+    stop_limit(limit);
+    note("F33 the FIFO stays", kind_mode(tree.state, entry_path, S_IFIFO | 0600));
+    tree_close(&tree);
+}
+
 static void reason_checks(void)
 {
     AirError fault = AIR_OK;
@@ -1210,11 +1510,13 @@ static const char build_reply[] = "reply;";
 
 static void clear_calls(void)
 {
-    given_draft = NULL;
+    given_draft = given_work = NULL;
+    draft_clear = work_clear = 0;
     sealed_size = 0;
     reply_size = -1;
     synced_size = -1;
-    writes = prints = syncs = flushes = prover_calls = 0;
+    writes = caught_writes = 0;
+    entry_calls = prints = syncs = flushes = prover_calls = 0;
     points_seen = points_open = 0;
     write_event = call_event = print_held = end_marked = 0;
     inside = removals = 0;
@@ -1323,9 +1625,9 @@ static void recovery_check(const char *base)
         printf("  exit %d, %s  %s", status, build, reply);
 }
 
-/* The output of session_end goes to a file. The text before it stands for the
+/* The output of session_end for T goes to a file. The text before it stands for the
    reply of `build`. As in runcli.c, it is out before session_end starts. */
-static int try_end(ProveMode mode, BuildTree *tree, char *text, size_t cap)
+static int end_trip(const Trip *t, ProveMode mode, BuildTree *tree, char *text, size_t cap)
 {
     SessionWork *w = malloc(sizeof(*w));
     struct sigaction old[3];
@@ -1337,13 +1639,14 @@ static int try_end(ProveMode mode, BuildTree *tree, char *text, size_t cap)
     NEED(kept >= 0 && dup2(fd, STDOUT_FILENO) == STDOUT_FILENO);
     memcpy(w, &session, sizeof(*w));
     clear_calls();
+    given_work = (const unsigned char *)w;
     prover = mode;
     watch_signals(old, &mask);
     reply_begin(&reply);
     fputs(build_reply, stdout);
     reply_end(&reply);
     masks_lost += !mask_is(&case_mask);
-    status = session_end(w, tree, &cold.graph, &cold.options, &cold.run, "Ok");
+    status = session_end(w, tree, &t->graph, &t->options, &t->run, "Ok");
     end_marked = ferror(stdout) != 0;
     unwatch_signals(old, &mask);
     count_release();
@@ -1356,6 +1659,11 @@ static int try_end(ProveMode mode, BuildTree *tree, char *text, size_t cap)
     NEED(n >= 0 && !close(fd));
     text[n] = 0;
     return status;
+}
+
+static int try_end(ProveMode mode, BuildTree *tree, char *text, size_t cap)
+{
+    return end_trip(&cold, mode, tree, text, cap);
 }
 
 static int proof_line(const char *text)
@@ -1391,6 +1699,64 @@ static void note_end(const char *name, int ok, int status, const char *text)
         printf("  exit %d, %s\n", status, text);
 }
 
+/* The numbers show the cause of a failed check. */
+static void note_links(const char *name, const char *part, int state, int ok)
+{
+    note_entry(name, part, ok);
+    if (!ok)
+        printf("  %u writes of a link entry, %d names in links\n", entry_calls,
+               names_in(state, "links"));
+}
+
+/* F38: with no new pair of files there is no link entry. */
+static void no_entry(const char *name, int state)
+{
+    note_links(name, ", F38 no link entry", state, !entry_calls && !names_in(state, "links"));
+}
+
+/* The bytes of docs/SESSION.md for slot I of T. The encoder of runproof.c is not
+   in use here. The prover got the link blinder K for this slot. */
+static void expected_entry(const Trip *t, unsigned i, unsigned k, unsigned char *file)
+{
+    ZkDigest key, h;
+    NEED(air_from_hex(&t->run.step[i].row.key, &key));
+    memset(file, 0, sizeof(good_entry));
+    memcpy(file, "KILNLNK1", 8);
+    memcpy(file+ENTRY_KEY, key.bytes, sizeof(key.bytes));
+    memcpy(file+ENTRY_BINDING, t->receipt.binding[i].bytes, sizeof(key.bytes));
+    memcpy(file+ENTRY_RUN, session.run.bytes, sizeof(key.bytes));
+    memcpy(file+ENTRY_SESSION, sealed_digest.bytes, sizeof(key.bytes));
+    file[ENTRY_SLOT] = (unsigned char)i;
+    memcpy(file+ENTRY_BLIND, given[4+k].bytes, sizeof(key.bytes));
+    h = zk_raw_hash(file, (ZkLength){ENTRY_HASH});
+    memcpy(file+ENTRY_HASH, h.bytes, sizeof(h.bytes));
+}
+
+static const char *link_path(const Trip *t, unsigned i)
+{
+    static char path[96];
+    snprintf(path, sizeof(path), "links/%s", t->run.step[i].row.key.hex);
+    return path;
+}
+
+/* Each slot of SLOTS has its entry of the last proof, and links has COUNT names. */
+static int entries_are(int state, const Trip *t, unsigned slots, int count)
+{
+    unsigned char want[sizeof(good_entry)];
+    unsigned i, k = 0;
+    int ok = sealed_size && names_in(state, "links") == count;
+    for (i = 0; i < t->graph.count; ++i) {
+        if (t->graph.key[i] != i)
+            continue;
+        if (slots >> i & 1) {
+            expected_entry(t, i, k, want);
+            ok &= file_is(state, link_path(t, i), want, sizeof(want));
+        }
+        ++k;
+    }
+    return ok;
+}
+
 static void refused_end(const char *base, const char *name, ProveMode mode, int status,
                         const char *reason, AirError fault)
 {
@@ -1401,6 +1767,7 @@ static void refused_end(const char *base, const char *name, ProveMode mode, int 
     got = try_end(mode, &tree, text, sizeof(text));
     note_end(name, got == status && reason_line(text, reason, fault) &&
              !names_in(tree.state, "sessions"), got, text);
+    no_entry(name, tree.state);
     tree_close(&tree);
 }
 
@@ -1431,6 +1798,7 @@ static void end_checks(const char *base)
     note_end("F12 the files cannot be written", status == 1 &&
              reason_line(text, "StoreFault", AIR_OK) && !names_in(tree.state, "sessions"),
              status, text);
+    no_entry("F12", tree.state);
     NEED(!fchmodat(tree.state, "sessions", 0700, 0));
     tree_close(&tree);
 }
@@ -1456,6 +1824,7 @@ static void occupied_checks(const char *base)
     note_end("F29 an old proof cannot complete a failed write", got == 1 &&
              reason_line(text, "StoreFault", AIR_OK) && names_in(tree.state, "sessions") == 1 &&
              file_is(tree.state, session_path("proof"), "old proof", 9), got, text);
+    no_entry("F29 an old proof", tree.state);
     tree_close(&tree);
 
     new_state(base, &tree);
@@ -1485,6 +1854,8 @@ static void late_end(const char *base, const char *name, WriteMode event)
     after_write = event;
     got = try_end(PROVE_FAKE, &tree, text, sizeof(text));
     note_end(name, write_event && !got && proof_line(text) && pair_there(tree.state), got, text);
+    note_links(name, ", F39 all link entries", tree.state,
+               entries_are(tree.state, &cold, ALL, ACTIONS));
     tree_close(&tree);
 }
 
@@ -1589,6 +1960,8 @@ static void sync_checks(const char *base)
     note_end("F20 SIGTERM in the call that writes the proof file", !got && proof_line(text) &&
              pair_there(tree.state), got, text);
     note("F20 SIGTERM waits for the end of that call", signal_waits(SIGTERM));
+    note_links("F40", " SIGTERM comes after the last link entry", tree.state,
+               signal_waits(SIGTERM) && caught_writes == 2 + ACTIONS);
     tree_close(&tree);
 
     call_mode = CALL_SYNC_INT;
@@ -1642,9 +2015,12 @@ static void mask_checks(const char *base)
     new_state(base, &tree);
     got = try_end(PROVE_FAKE, &tree, text, sizeof(text));
     note_end("F24 a store with no fault", !got && proof_line(text) && pair_there(tree.state) &&
-             points_seen == (AT_SYNC | AT_PROOF_SYNC | AT_WRITE | AT_PROOF_WRITE), got, text);
+             (points_seen & ~AT_ENTRY) == (AT_SYNC | AT_PROOF_SYNC | AT_WRITE | AT_PROOF_WRITE),
+             got, text);
     for (i = 0; i < sizeof(point)/sizeof(point[0]); ++i)
         note(point[i], (points_seen & ~points_open) >> i & 1);
+    note_links("F41", " the mask after the write of a link entry", tree.state,
+               (points_seen & ~points_open & AT_ENTRY) != 0);
     note("F24 the mask comes back", mask_kept);
     note("F24 the action of SIGXFSZ comes back", size_kept);
     tree_close(&tree);
@@ -1695,18 +2071,393 @@ static void limit_checks(const char *base)
     limit_end(base, "F25 the proof file is above the file size limit", CALL_PROOF_LIMIT);
 }
 
-/* These look at all calls of try_end in this process, thus not at F25. A proof
-   buffer is in F8, F10 to F16, F18, F20, F21, F26, F28 and two times in F22 and in
-   F24 and F29. A statement buffer is in the same cases, in F9 and in the other case of F18.
+/* The reader of runproof.c gives the blinder of each tag in the statement. */
+static int entries_open_tags(int state)
+{
+    SvBytes file;
+    AirError detail = AIR_OK;
+    LinkEntry got;
+    ZkDigest key, tag;
+    unsigned i;
+    int ok;
+    file.p = sealed_file;
+    file.n = sealed_size;
+    memset(&reread, 0, sizeof(reread));
+    ok = read_statement(&file, &reread, &detail) == SV_OK && reread.tags.count == ACTIONS;
+    for (i = 0; ok && i < ACTIONS; ++i) {
+        NEED(air_from_hex(&cold.run.step[i].row.key, &key));
+        ok = read_link_entry(state, &key, &cold.receipt.binding[i], &got);
+        air_link_tag(&got.blind, &got.binding, &tag);
+        ok = ok && same_digest(&tag, &reread.tags.tag[i]);
+    }
+    return ok;
+}
+
+/* A proof of T and its store, with no session line. Only session_end reads the link
+   entries and refuses a hit that has none. Here the entry of each hit has only zero
+   bytes. */
+static NoProof try_trip(const BuildTree *tree, const Trip *t)
+{
+    AirError fault = AIR_OK;
+    NoProof reason;
+    Digest id;
+    session.cache = t->cache;
+    air_hex(session.run, &id);
+    clear_calls();
+    prover = PROVE_FAKE;
+    reason = make_session(&session, tree, &t->graph, &t->run, &t->options, &id, &proven, &fault);
+    drop_proof(&proven);
+    count_release();
+    return reason;
+}
+
+/* Slot 1 is the action of slot 0 again, as in S3. */
+static void early_graph(BuildGraph *g, const Digest *tool)
+{
+    BuildIssue issue = {0};
+    new_graph(g, tool, 0);
+    g->rule[2] = g->rule[1];
+    g->rule[1] = g->rule[0];
+    memset(&g->rule[3], 0, sizeof(g->rule[3]));
+    g->count = g->capacity = 3;
+    NEED(build_graph(g, &issue) == BUILD_OK && g->keys == 5 && !g->key[1] && g->key[2] == 2);
+}
+
+static void start_entry_checks(const char *base)
+{
+    char text[512], home[sizeof(workspace)];
+    BuildTree tree;
+    BuildGraph graph;
+    Digest tool;
+    int got;
+    new_session(1);
+    new_state(base, &tree);
+    got = try_end(PROVE_FAKE, &tree, text, sizeof(text));
+    note_links("F35", " one link entry for each start", tree.state, !got && proof_line(text) &&
+               entries_are(tree.state, &cold, ALL, ACTIONS));
+    note("F35 the directory is private", kind_mode(tree.state, "links", S_IFDIR | 0700));
+    note("F35 the entries open the tags", entries_open_tags(tree.state));
+    tree_close(&tree);
+
+    new_home(base, home, &tool);
+    early_graph(&graph, &tool);
+    run_trip(home, &graph, 0, 0, &early);
+    NEED(early.run.executed == 5 && !early.fault);
+    NEED(tree_open(&tree, home, TREE_BUILD) == FS_OK);
+    note_links("F36", " slot 2 has blinder 1 after a repeated action", tree.state,
+               try_trip(&tree, &early) == NP_NONE && entries_are(tree.state, &early, 5, 2));
+    tree_close(&tree);
+}
+
+/* Slots 1 and 3 of PARTIAL start. Its other slots are hits with the keys of COLD.
+   AGAIN has the keys of COLD too, but each slot starts. try_trip loads no entry, so
+   the links of these hits are zero. No check here reads them: F44 does that. */
+static void hit_entry_checks(const char *base)
+{
+    unsigned char kept[2][sizeof(good_entry)];
+    BuildTree tree;
+    int ok;
+    new_session(1);
+    new_state(base, &tree);
+    ok = try_trip(&tree, &cold) == NP_NONE;
+    expected_entry(&cold, 0, 0, kept[0]);
+    expected_entry(&cold, 2, 2, kept[1]);
+    session.run.bytes[0] ^= 0x80;
+    ok &= try_trip(&tree, &partial) == NP_NONE;
+    note_links("F37", " a hit writes no link entry", tree.state, ok && entry_calls == 2 &&
+               file_is(tree.state, link_path(&cold, 0), kept[0], sizeof(kept[0])) &&
+               file_is(tree.state, link_path(&cold, 2), kept[1], sizeof(kept[1])));
+    note_links("F37", " the starts beside a hit write theirs", tree.state,
+               entries_are(tree.state, &partial, 1u << 1 | 1u << 3, ACTIONS+2));
+    session.run.bytes[0] ^= 0x40;
+    ok = try_trip(&tree, &again) == NP_NONE;
+    note_links("F37", " a forced start replaces the old entry", tree.state,
+               ok && entries_are(tree.state, &again, ALL, ACTIONS+2));
+    tree_close(&tree);
+    new_session(1);
+}
+
+/* The graph of EARLY with one more action: slot 3 is slot 2 of the diamond. */
+static void linked_graph(BuildGraph *g, const Digest *tool)
+{
+    BuildIssue issue = {0};
+    new_graph(g, tool, 0);
+    g->rule[3] = g->rule[2];
+    g->rule[2] = g->rule[1];
+    g->rule[1] = g->rule[0];
+    NEED(build_graph(g, &issue) == BUILD_OK && g->keys == 13 && !g->key[1] && g->key[3] == 3);
+}
+
+/* Slot 0 starts, because its source has a new comment. Its output is the same, so
+   slots 2 and 3 are hits. */
+static void run_linked(const char *base)
+{
+    char home[sizeof(workspace)];
+    BuildGraph graph;
+    Digest tool;
+    unsigned i;
+    new_home(base, home, &tool);
+    linked_graph(&graph, &tool);
+    run_trip(home, &graph, 0, 0, &linked);
+    put_home(home, "source/src/seed.c", "A#new", 5);
+    run_trip(home, &graph, 0, 0, &linked);
+    NEED(linked.run.executed == 1 && linked.run.hits == (1u << 2 | 1u << 3) && !linked.fault);
+    for (i = 0; i < LINKS; ++i) {
+        LinkEntry *l = &maker[i];
+        NEED(air_from_hex(&linked.run.step[hit_slot[i]].row.key, &l->key));
+        l->binding = linked.receipt.binding[hit_slot[i]];
+        memset(&l->run, 0x21 + (int)i, sizeof(l->run));
+        memset(&l->session, 0x31 + (int)i, sizeof(l->session));
+        l->slot = maker_slot[i];
+        memset(&l->blind, 0xc1 + (int)i, sizeof(l->blind));
+    }
+}
+
+static void put_entry(int state, unsigned i, const LinkEntry *l)
+{
+    unsigned char file[sizeof(good_entry)];
+    const char *path = link_path(&linked, hit_slot[i]);
+    link_entry_bytes(l, file);
+    put_bytes(state, path, file, sizeof(file));
+    NEED(!fchmodat(state, path, 0600, 0));
+}
+
+static int maker_stays(int state, unsigned i)
+{
+    unsigned char want[sizeof(good_entry)];
+    link_entry_bytes(&maker[i], want);
+    return file_is(state, link_path(&linked, hit_slot[i]), want, sizeof(want));
+}
+
+/* The word L of the sealed statement. The reader of runproof.c is not in use. */
+static const unsigned char *links_field(void)
+{
+    size_t at = PLAN_AT + 4;
+    if (sealed_size < at)
+        return NULL;
+    at += zk_read(sealed_file + PLAN_AT);
+    if (at + 8 + 32*LINKED_TAGS > sealed_size || zk_read(sealed_file + at) != LINKED_TAGS)
+        return NULL;
+    return sealed_file + at + 4 + 32*LINKED_TAGS;
+}
+
+/* Each link has the N bytes of WANT at AT. */
+static int links_have(size_t at, size_t n, unsigned char want[LINKS][LINK_BYTES])
+{
+    const unsigned char *p = links_field();
+    unsigned i;
+    int ok = p && zk_read(p) == LINKS &&
+             sealed_size >= (size_t)(p - sealed_file) + 4 + LINKS*LINK_BYTES;
+    for (i = 0; ok && i < LINKS; ++i)
+        ok = !memcmp(p + 4 + i*LINK_BYTES + at, want[i] + at, n);
+    return ok;
+}
+
+static int tag_opens(unsigned k, const ZkDigest *blind, const ZkDigest *binding)
+{
+    const unsigned char *p = links_field();
+    ZkDigest tag;
+    air_link_tag(blind, binding, &tag);
+    return p && !memcmp(p - 32*(LINKED_TAGS - k), tag.bytes, sizeof(tag.bytes));
+}
+
+static int hit_blinders(void)
+{
+    return prover_calls == 1 && given_count == 4 + LINKED_TAGS &&
+           same_digest(&given[5], &maker[0].blind) && same_digest(&given[6], &maker[1].blind);
+}
+
+static void link_field_checks(void)
+{
+    unsigned char want[LINKS][LINK_BYTES];
+    const unsigned char *p = links_field();
+    unsigned i;
+    memset(want, 0, sizeof(want));
+    for (i = 0; i < LINKS; ++i) {
+        want[i][0] = (unsigned char)hit_slot[i];
+        memcpy(want[i] + 4, maker[i].run.bytes, 32);
+        memcpy(want[i] + 36, maker[i].session.bytes, 32);
+        want[i][68] = (unsigned char)maker_slot[i];
+    }
+    note("F44 L is the number of hits", p && zk_read(p) == LINKS);
+    if (!p || zk_read(p) != LINKS)
+        printf("  %s, L is %u\n", p ? "a statement" : "no statement", p ? zk_read(p) : 0);
+    note("F44 the links are in the order of the slots of this run", links_have(0, 4, want));
+    note("F44 the run of each maker", links_have(4, 32, want));
+    note("F44 the session digest of each maker", links_have(36, 32, want));
+    note("F44 the slot in each maker", links_have(68, 4, want));
+    note("F44 the main root is after the links", p && zk_read(p) == LINKS &&
+         sealed_size == (size_t)(p - sealed_file) + 4 + LINKS*LINK_BYTES + ROOT_FIELD &&
+         all_same(sealed_file + sealed_size - ROOT_FIELD, ROOT_FIELD, 0x5a));
+    note("F44 the tag of the start", tag_opens(0, &given[4], &linked.receipt.binding[0]));
+    note("F44 the tag of slot 2 has l and B of its entry",
+         tag_opens(1, &maker[0].blind, &maker[0].binding));
+    note("F44 the tag of slot 3 has l and B of its entry",
+         tag_opens(2, &maker[1].blind, &maker[1].binding));
+}
+
+/* One hit has no good entry. The entry of the other hit is good, so its blinder is in
+   the work until the end. */
+static void no_link(const char *base, const char *name, unsigned bad, int wrong)
+{
+    char text[512];
+    LinkEntry l = maker[bad];
+    BuildTree tree;
+    int got;
+    new_state(base, &tree);
+    NEED(!mkdirat(tree.state, "links", 0700));
+    put_entry(tree.state, !bad, &maker[!bad]);
+    l.binding.bytes[0] ^= 1;
+    if (wrong)
+        put_entry(tree.state, bad, &l);
+    got = end_trip(&linked, PROVE_FAKE, &tree, text, sizeof(text));
+    note_end(name, got == 1 && reason_line(text, "LinkMissing", AIR_OK), got, text);
+    note_entry(name, ", no call of the prover", !prover_calls);
+    note_entry(name, ", the work is clear when it is freed", work_clear);
+    note_entry(name, ", nothing is left", !names_in(tree.state, "sessions") && !entry_calls &&
+               names_in(tree.state, "links") == 1 + wrong && maker_stays(tree.state, !bad));
+    tree_close(&tree);
+}
+
+static void link_checks(const char *base)
+{
+    char text[512];
+    BuildTree tree;
+    ZkDigest first;
+    int got;
+    run_linked(base);
+    new_session(1);
+    session.cache = linked.cache;
+    new_state(base, &tree);
+    NEED(!mkdirat(tree.state, "links", 0700));
+    put_entry(tree.state, 0, &maker[0]);
+    put_entry(tree.state, 1, &maker[1]);
+    got = end_trip(&linked, PROVE_FAKE, &tree, text, sizeof(text));
+    note_end("F44 a proof of one start and two hits", !got && proof_line(text) &&
+             pair_there(tree.state), got, text);
+    link_field_checks();
+    note("F44 a hit gives the blinder of its entry to the prover", hit_blinders());
+    note("F44 the start has a new blinder", prover_calls == 1 &&
+         given_count == 4 + LINKED_TAGS && all_fresh(given, 4 + LINKED_TAGS));
+    note("F44 no link blinder is in the statement", sealed_size &&
+         !holds(sealed_file, sealed_size, &given[4]) &&
+         !holds(sealed_file, sealed_size, &maker[0].blind) &&
+         !holds(sealed_file, sealed_size, &maker[1].blind));
+    note("F44 the secrets are clear when they are freed", draft_clear && work_clear);
+    note_links("F44", " the start writes its entry, and those of the hits stay", tree.state,
+               entries_are(tree.state, &linked, 1, 3) && maker_stays(tree.state, 0) &&
+               maker_stays(tree.state, 1));
+    first = given[4];
+    session.run.bytes[0] ^= 0x80;
+    NEED(!unlinkat(tree.state, "stdout", 0));
+    got = end_trip(&linked, PROVE_FAKE, &tree, text, sizeof(text));
+    note_end("F44 in a second proof only the start has a new blinder", !got && hit_blinders() &&
+             !same_digest(&first, &given[4]), got, text);
+    tree_close(&tree);
+    no_link(base, "F45 the second hit has no entry", 1, 0);
+    no_link(base, "F45 the first hit has an entry with a wrong B", 0, 1);
+    new_session(1);
+}
+
+/* A fault in a link entry does not change the result. The next entry follows. */
+static void entry_fault(const char *name, BuildTree *tree)
+{
+    char text[512];
+    int got = try_end(PROVE_FAKE, tree, text, sizeof(text));
+    note_end(name, !got && proof_line(text) && pair_there(tree->state), got, text);
+    note_links(name, ", a write for each start", tree->state, entry_calls == ACTIONS);
+}
+
+static void entry_fault_checks(const char *base)
+{
+    static const char target[] = "../old-entry";
+    char to[sizeof(target)];
+    BuildTree tree;
+    pid_t limit;
+    new_state(base, &tree);
+    NEED(!mkdirat(tree.state, "links", 0500));
+    entry_fault("F42 links with mode 0500", &tree);
+    note("F42 links with mode 0500 stays empty", !names_in(tree.state, "links"));
+    NEED(!fchmodat(tree.state, "links", 0700, 0));
+    tree_close(&tree);
+
+    new_state(base, &tree);
+    NEED(!mkdirat(tree.state, "elsewhere", 0700));
+    NEED(!symlinkat("elsewhere", tree.state, "links"));
+    entry_fault("F42 links as a symbolic link", &tree);
+    note("F42 no entry goes through that link", !names_in(tree.state, "elsewhere"));
+    tree_close(&tree);
+
+    new_state(base, &tree);
+    NEED(!mkdirat(tree.state, "links", 0700));
+    put_bytes(tree.state, target + 3, "old", 3);
+    NEED(!symlinkat(target, tree.state, link_path(&cold, 0)));
+    entry_fault("F42 a symbolic link at links/KEY", &tree);
+    note("F42 that symbolic link and its target stay",
+         readlinkat(tree.state, link_path(&cold, 0), to, sizeof(to)) == sizeof(target) - 1 &&
+         !memcmp(to, target, sizeof(target) - 1) && file_is(tree.state, target + 3, "old", 3));
+    note_links("F42", " the entries after that symbolic link", tree.state,
+               entries_are(tree.state, &cold, ALL & ~1, ACTIONS));
+    tree_close(&tree);
+
+    new_state(base, &tree);
+    NEED(!mkdirat(tree.state, "links", 0700));
+    NEED(!mkdirat(tree.state, link_path(&cold, 0), 0700));
+    entry_fault("F42 a directory at links/KEY", &tree);
+    note("F42 that directory stays", kind_mode(tree.state, link_path(&cold, 0), S_IFDIR | 0700));
+    note_links("F42", " the entries after that directory", tree.state,
+               entries_are(tree.state, &cold, ALL & ~1, ACTIONS));
+    tree_close(&tree);
+
+    new_state(base, &tree);
+    NEED(!mkdirat(tree.state, "links", 0700));
+    NEED(!mkfifo(state_path(link_path(&cold, 0)), 0600));
+    limit = start_limit("F42 a FIFO at links/KEY");
+    entry_fault("F42 a FIFO at links/KEY", &tree);
+    stop_limit(limit);
+    note("F42 that FIFO stays", kind_mode(tree.state, link_path(&cold, 0), S_IFIFO | 0600));
+    note_links("F42", " the entries after that FIFO", tree.state,
+               entries_are(tree.state, &cold, ALL & ~1, ACTIONS));
+    tree_close(&tree);
+
+    new_state(base, &tree);
+    call_mode = CALL_ENTRY_LIMIT;
+    entry_fault("F42 the first entry is above the file size limit", &tree);
+    note_links("F42", " the entries after that limit", tree.state, !caught &&
+               entries_are(tree.state, &cold, ALL & ~1, ACTIONS-1));
+    tree_close(&tree);
+}
+
+/* The proof file is in its place, so an interrupt does not stop the link entries. */
+static void renamed_checks(const char *base)
+{
+    char text[512];
+    BuildTree tree;
+    int got;
+    new_state(base, &tree);
+    call_mode = CALL_RENAMED_INT;
+    got = try_end(PROVE_FAKE, &tree, text, sizeof(text));
+    note_end("F39 an interrupt after the rename of the proof file", !got && proof_line(text) &&
+             pair_there(tree.state) && signal_waits(SIGINT), got, text);
+    note_links("F39", " that interrupt stops no link entry", tree.state,
+               caught_writes == 2 + ACTIONS && entries_are(tree.state, &cold, ALL, ACTIONS));
+    tree_close(&tree);
+}
+
+/* These look at all calls of end_trip and try_trip in this process, thus not at
+   F25. A proof buffer is in F8, F10 to F16, F18, F20, F21, F26, F28, F35, F36, in
+   F39 with SIGINT, twice each in F22, F24, F29 and F44, three times in F37 and six
+   times in F42. A statement buffer is in the same cases, in F9 and in the other
+   case of F18.
    The prover runs for minutes, so it must not hold a signal. */
 static void total_checks(void)
 {
     note("F20 each case keeps the mask of the process", !masks_lost);
     note("F20 the prover has the mask of the process", !prover_masks);
-    note("F23 each proof buffer is released one time", buffers >= 19 && !misreleased);
+    note("F23 each proof buffer is released one time", buffers >= 33 && !misreleased);
     note("F24 each case holds the signals in the store", !stores_open);
     note("F24 each case keeps the action of SIGXFSZ", !sizes_lost);
-    note("F27 each statement buffer is released one time", statements >= 21 &&
+    note("F27 each statement buffer is released one time", statements >= 35 &&
          !statements_misreleased);
 }
 
@@ -1746,13 +2497,82 @@ static void changed_statement(const char *part, size_t at)
     note_code(part, " with the new digest", check_pair(&proof, &other, NULL, &detail), SV_PROOF);
 }
 
-static int holds(const unsigned char *data, size_t n, const ZkDigest *value)
+static unsigned blinders_in(const SessionProof *made)
 {
-    size_t i;
-    for (i = 0; i + sizeof(value->bytes) <= n; ++i)
-        if (!memcmp(data + i, value->bytes, sizeof(value->bytes)))
-            return 1;
-    return 0;
+    unsigned i, found = 0;
+    for (i = 4; i < given_count; ++i)
+        found += holds((const unsigned char *)made, sizeof(*made), &given[i]);
+    return found;
+}
+
+static void no_blinder(const char *name, ProveMode mode, AirError want)
+{
+    AirError e = try_proof(mode, 0);
+    note(name, e == want && given_count == SECRETS && !blinders_in(&proven));
+}
+
+/* The link entries need the link blinders after the draft is clear. Their copy is
+   in the bytes of SessionProof. */
+static void copy_checks(void)
+{
+    unsigned before, after;
+    AirError e;
+    new_session(1);
+    e = try_proof(PROVE_FAKE, 0);
+    before = blinders_in(&proven);
+    drop_proof(&proven);
+    after = blinders_in(&proven);
+    note("F43 drop_proof clears the copy of the link blinders", !e && before == ACTIONS && !after);
+    if (before != ACTIONS || after)
+        printf("  %u link blinders before drop_proof, %u after it\n", before, after);
+    no_blinder("F43 no copy after a fault of the prover", PROVE_FAULT, AIR_QUOTIENT);
+    no_blinder("F43 no copy after a refusal of the verifier", PROVE_REFUSED, AIR_FORMAT);
+}
+
+/* The buffer has the full record before each call. So only the length shows that
+   the last byte of the file is absent. */
+static void record_checks(const char *base)
+{
+    unsigned char file[SV_RECORD_BYTES];
+    BuildTree tree;
+    SvRecord got;
+    ZkDigest run, h;
+    Digest name;
+    memset(run.bytes, 0x11, sizeof(run.bytes));
+    air_hex(run, &name);
+    memset(file, 0, sizeof(file));
+    memcpy(file, "KILNUSE1", 8);
+    memcpy(file + 8, run.bytes, sizeof(run.bytes));
+    h = zk_raw_hash(file, (ZkLength){sizeof(file) - sizeof(h.bytes)});
+    memcpy(file + sizeof(file) - sizeof(h.bytes), h.bytes, sizeof(h.bytes));
+    new_state(base, &tree);
+    old_bytes = file;
+    put_bytes(tree.state, name.hex, file, sizeof(file));
+    note_code("V1", " a full record is read", read_record(tree.state, &run, &got), SV_OK);
+    put_bytes(tree.state, name.hex, file, sizeof(file) - 1);
+    note_code("V1", " a record without its last byte", read_record(tree.state, &run, &got), SV_RECORD);
+    old_bytes = NULL;
+    tree_close(&tree);
+}
+
+/* Until U5 `verify --record` gives SESSION_RECORD for each statement with no link.
+   So the test calls step 5 itself. */
+static void record_dir_checks(const char *base)
+{
+    static SvStatement plain;
+    BuildTree tree;
+    const char *dir;
+    plain.plan.graph = cold.graph;
+    new_state(base, &tree);
+    dir = state_path("records");
+    note_code("V2", " no link and an absent DIR", check_links(&plain, dir), SV_RECORD);
+    put_bytes(tree.state, "records", "", 0);
+    note_code("V2", " no link and a file as DIR", check_links(&plain, dir), SV_RECORD);
+    NEED(!unlinkat(tree.state, "records", 0) && !mkdirat(tree.state, "records", 0));
+    note_code("V2", " no link and a DIR with mode 0000", check_links(&plain, dir), SV_RECORD);
+    NEED(!fchmodat(tree.state, "records", 0700, 0));
+    note_code("V2", " no link and a DIR that opens", check_links(&plain, dir), SV_OK);
+    tree_close(&tree);
 }
 
 static void hidden_secrets(void)
@@ -1890,6 +2710,7 @@ int main(int argc, char **argv)
     random_checks(home);
     secret_checks(home);
     tag_checks();
+    entry_bytes_checks();
     statement_checks();
     seal_checks();
     refusal_checks();
@@ -1897,6 +2718,10 @@ int main(int argc, char **argv)
     fault_checks();
     store_checks(argv[1]);
     place_checks(argv[1]);
+    entry_checks(argv[1]);
+    entry_place_checks(argv[1]);
+    record_checks(argv[1]);
+    record_dir_checks(argv[1]);
     reason_checks();
     end_checks(argv[1]);
     occupied_checks(argv[1]);
@@ -1907,6 +2732,12 @@ int main(int argc, char **argv)
     blocked_checks(argv[1]);
     mask_checks(argv[1]);
     limit_checks(argv[1]);
+    start_entry_checks(argv[1]);
+    hit_entry_checks(argv[1]);
+    link_checks(argv[1]);
+    entry_fault_checks(argv[1]);
+    renamed_checks(argv[1]);
+    copy_checks();
     total_checks();
     return report();
 }

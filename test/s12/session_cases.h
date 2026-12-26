@@ -29,14 +29,18 @@ typedef enum {
 typedef enum {
     LINKS_SAME, /* no entry changes. A proof has no link */
     LINKS_NEW,  /* each action ran, so each entry is of this session */
-    LINKS_USED  /* no entry changes. The proof has a link for each action */
+    LINKS_USED, /* no entry changes. The proof has a link for each action */
+    LINKS_MIXED /* slot 0 is a hit with a link. Slot 1 ran and has a new entry.
+                   No old entry changes */
 } Links;
 
-/* What the test does after step 1 with the link entry of slot 0. */
+/* What the test does after step 1. The first two changes are in the link entry
+   of slot 0. */
 typedef enum {
     CHANGE_NONE,
     CHANGE_BYTES, /* the edit, see edit.h. The mode stays 0600 */
-    CHANGE_MODE   /* the mode. The bytes stay the same */
+    CHANGE_MODE,  /* the mode. The bytes stay the same */
+    CHANGE_SOURCE /* source 2, also that of the twin. No link entry changes */
 } ChangeKind;
 
 typedef struct {
@@ -78,18 +82,21 @@ typedef struct {
 
 #define NO_STEP {0, 0, 0, NULL, 0, LINKS_SAME}
 /* The good run G06, a run with hits only and no good entry or with good entries,
-   and the command with --force. */
+   a run with one hit and one start, and the command with --force. */
 #define FIRST {ARG_SESSION, 0, 0, "Proof", PROOF_MS, LINKS_NEW}
 #define MISSING {ARG_SESSION, 1, 0, "LinkMissing", FAST_MS, LINKS_SAME}
 #define LINKED {ARG_SESSION, 0, 0, "Proof", PROOF_MS, LINKS_USED}
+#define MIXED {ARG_SESSION, 0, 0, "Proof", PROOF_MS, LINKS_MIXED}
 #define FORCED {ARG_SESSION | ARG_FORCE, 0, 0, "Proof", PROOF_MS, LINKS_NEW}
 
 /* N01: the case has an action with exit 1, but the test tool gives 7. The line
    has the status of the build and not the exit of the action.
    S5 has all options. S6 has two runs, so it has two run identifiers. S7 and S8
    lose the output and thus the session line: exit 130 has priority over exit 2,
-   and the prover does not start. D1 has a proof of repeated steps. The names
-   that start with S or D are not in all_names. */
+   and the prover does not start. D1 has a proof of repeated steps. In D2 the
+   third session has the links of the second one: to the first session. In D3
+   the new source 2 starts slot 1 again, and slot 0 is a hit. The names that
+   start with S or D are not in all_names. */
 static const Row rows[] = {
     {"S5", PREP_NONE, GRAPH, "broken", NULL,
      {{ARG_ALL, 1, 1, "RunFailed", FAST_MS}, NO_STEP}, AFTER_ANY},
@@ -104,6 +111,9 @@ static const Row rows[] = {
      {CHANGE_NONE, NULL, 0}, 0, 1},
     {"D1", PREP_NONE, GRAPH, "two", NULL,
      {{ARG_SESSION | ARG_DET, 0, 0, "Proof", PROOF_MS, LINKS_NEW}, NO_STEP}, AFTER_ANY},
+    {"D2", PREP_NONE, GRAPH, "two", NULL, {FIRST, LINKED, LINKED}, AFTER_ANY},
+    {"D3", PREP_NONE, GRAPH, "two", NULL, {FIRST, MIXED, NO_STEP}, AFTER_ANY,
+     {CHANGE_SOURCE, NULL, 0}},
     {"N01", PREP_NONE, GRAPH, "broken", NULL,
      {{ARG_SESSION, 1, 1, "RunFailed", FAST_MS}, NO_STEP}, AFTER_ANY},
     {"N02", PREP_NONE, GRAPH, "paused", "output/.kiln/work.0/out/output/obj/c.o",

@@ -94,8 +94,8 @@ The file name is the run identifier in hex. The length is 392 bytes.
 
 ### Link entry, private to the builder
 
-The file is output/.kiln/links/KEY, with the action key in hex. The
-length is 204 bytes. The mode is 0600.
+The file is output/.kiln/links/KEY. KEY is the action key as 64 lower
+case hex digits. The length is 204 bytes. The mode is 0600.
 
 | Order | Field | Bytes |
 | ---: | --- | ---: |
@@ -110,8 +110,9 @@ length is 204 bytes. The mode is 0600.
 
 ## Links
 
-A hit must refer to the session that ran the action. The verifier must
-see that both sessions have the same key and the same outputs.
+A hit must refer to a session that ran the same action and got the same
+outputs. The verifier must see that both sessions have the same key and
+the same outputs.
 
 The S9 statement hides B, the cache records and the keys behind
 blinded commitments. A verifier cannot compare two of them. There
@@ -145,26 +146,50 @@ The verifier refuses a statement unless all of these are true:
 3. The slot of the maker has decision 2 or 3.
 4. The two tags are equal.
 
-A link always goes to the session that ran the action, and not to a
+A link always goes to a session that ran the action, and not to a
 later hit. Thus one lookup is sufficient for each link. The maker must
 be accepted first. Thus a link to the run identifier of the statement
 itself is always refused, in step 5 or 6.
 
-An entry can come from a run with no session, from a session with no
-proof, or from a store that is older than S12. Then there is no link
-entry with the right B. The run is good, but it has no proof. The reason
-is LinkMissing. Use `--force --session` to make the entry again.
+A cache entry can come from a run with no session, from a session with
+no proof, or from a store that is older than S12. Such a run writes no
+link entry. If no link entry has the B of the hit, the run is good, but
+it has no proof. The reason is LinkMissing. Use `--force --session` to
+make the link entry.
 
-A link entry that cannot be read, that has a wrong length, magic or H, a slot above 7, or
-that has a key that differs from its file name, counts as missing. Do not
-test its mode. The reason is LinkMissing. A hit
-does not repair or remove it. A run replaces it. `build` does not compare the entry with the maker: a wrong maker or blinder can give Proof, and `verify` then refuses the statement.
+But an old link entry can still have the right B. An earlier session made
+it. Then a run with no session, or with no proof, ran the same action
+again and got the same outputs. That run can write the cache entry again,
+but it does not change the link entry. A hit uses such a link entry. The
+link shows that the named session ran the same action with the same
+outputs. It does not show that this session made the present cache entry.
+
+A link entry counts as missing if it cannot be read, has a wrong length,
+magic or H, or has a slot above 7. Its name must match its key in lower
+case hex, even on a volume that ignores case. A different name counts
+as missing too. Do not test its mode. The reason is LinkMissing. A hit
+does not repair or remove it. A later session replaces it when it runs the
+action and gives a proof. But if the name is a symbolic link, a
+directory or a FIFO, this write is a fault and the name stays. Such a
+name also counts as missing, and `build` does not wait for a writer of
+the FIFO. Then `--force --session` can give Proof, but it makes no link
+entry for this action. A person must remove the name and then use
+`--force --session` again. The removal alone is not sufficient, because a
+hit writes no link entry. Until that session gives a proof, each hit
+gives LinkMissing. This is a limit.
+`build` does not compare the entry with the maker: a wrong maker or
+blinder can give Proof, and `verify` then refuses the statement.
 
 The links directory is not one of the four indexes of RUN.md. The
 journal does not name it. A missing or damaged entry never changes a
 build decision, a reply or a recovery. It can only prevent a proof.
-Without `--session` no such directory is made. Before U4, check that
-the runner permits one more directory in output/.kiln.
+Without `--session` no such directory is made. With a file in this
+directory, `cache_list` and `cache_recover` give the same result as with
+no such directory, and the file keeps its bytes and its mode. This is also
+true for a link entry whose key has no cache entry. The test
+`s12-cache-list-test` shows this for an inventory of two entries, for a
+recovery that completes a commit and for a recovery that puts the old
+outputs back.
 
 ## Circuit and transcript
 
@@ -245,17 +270,32 @@ After it, the result is Proof and the exit is 0. A fault in a link entry
 does not change this. Write the link entries before the session line.
 
 Hold an interrupt while the reply of `build` is written, while the two
-files are written and while the session line is written. Thus it cuts
-none of them. Test for an interrupt for the last time when all bytes of
-the proof file are on the disk. A later interrupt counts as one after
-the rename.
+files and the link entries are written and while the session line is
+written. Thus it cuts none of them. Test for an interrupt for the last
+time when all bytes of the proof file are on the disk. A later interrupt
+counts as one after the rename. It does not stop the link entries.
 
-While the two files are written, hold also each other signal that can
-wait. A signal from a fault of the program, for example SIGSEGV, does not
-wait. A write above the file size limit of the process is a StoreFault
-and does not end the command. A kill that the process cannot catch can
-leave a statement or a temporary file with no proof. A file that cannot
-be removed after a fault stays too. None of these is a proof.
+While the two files and the link entries are written, hold also each
+other signal that can wait. A signal from a fault of the program, for
+example SIGSEGV, does not wait. A write above the file size limit of the
+process does not end the command. For one of the two files it is a
+StoreFault. For a link entry it does not change the result. A kill that
+the process cannot catch can leave a statement or a temporary file with
+no proof. A file that cannot be removed after a fault stays too. None of
+these is a proof.
+
+A kill while the link entries are written leaves the proof, but link
+entries can be absent. It can also leave a temporary file in
+output/.kiln/links. This file has the mode 0600 and can hold a link
+blinder. `cache_recover` does not remove it, because a fault of that
+removal would end each run, also with no `--session`. This is a limit.
+Never publish this file.
+
+The command flushes each file, but not its directory after the rename.
+Thus after a loss of power RUN.proof can be there with no link entry, or a
+link entry with no RUN.proof. In the first case a later hit gives
+LinkMissing. In the second case a later hit can have a link to a session
+with no proof file. This is a limit too.
 
 If stdout cannot be written, the exit is 2, as for each command. This can
 occur after the rename. Then the two files stay. Exit 130 has priority
@@ -266,8 +306,8 @@ was blocked before the command started, an interrupt never counts.
 Each other signal ends the command in the same way as each command.
 Examples are SIGTERM, SIGPIPE when the reader of stdout is gone, and
 SIGXFSZ when stdout is a file at its size limit. Before the rename, such
-an end leaves no proof. After it, the two files stay and they are a
-proof, but the session line can be absent.
+an end leaves no proof. After it, the two files and the link entries
+stay. The two files are a proof, but the session line can be absent.
 
 ## The command that checks a session
 
@@ -324,10 +364,14 @@ refuse it. If they do not, the proof fails and gives SESSION_PROOF.
 ## Use of an identifier
 
 With `--record` open DIR at the start of step 5. If this fails, give
-SESSION_RECORD. Never make DIR. In steps 5 and 6 read the full record. A
-wrong length, magic or H, or a field 2 that differs from the file name,
-gives SESSION_RECORD. No other content does: a decision above 3 is a wrong decision in step 5. Ignore each name that is not 64 lower case hex
-digits. An interrupt gives no output and exits 130.
+SESSION_RECORD. Never make DIR. DIR can be a symbolic link to a directory.
+In steps 5 and 6 read the full record. A wrong length, magic or H, or a
+field 2 that differs from the file name, gives SESSION_RECORD. No other
+content does: a decision above 3 is a wrong decision in step 5. A record is
+a regular file. If its name is a symbolic link, a directory or a FIFO, give
+SESSION_RECORD. Do not follow the link, also if its target is a good record
+or is absent. Ignore each name that is not 64 lower case hex digits. An
+interrupt gives no output and exits 130.
 
 1. After step 7, write the full record to a temporary file in DIR. Flush
    it to storage.
@@ -444,8 +488,8 @@ request names. A record name comes from 32 decoded bytes in hex.
 | Run identifier | A random name for the run |
 | S9 statement | All that AIR.md lists: paths, tools, lengths, graph, k, options, hits, starts, repeats and discovery masks |
 | Link tag | The goal: nothing about B while its blinder is secret. See the open claims below. |
-| Link | This hit used the entry that a given session made at a given slot |
-| Two equal tags | The same entry, also with no link between the sessions |
+| Link | A given session ran the action of this hit at a given slot and got the same outputs |
+| Two equal tags | The same link entry, thus the same action and outputs, also with no link between the sessions |
 | Accepted record | Which sessions this verifier accepted, their decisions and tags |
 | Link entry (private) | The blinder, the key and B. With them a reader can test guesses. Never publish this file. |
 
@@ -465,6 +509,9 @@ with a proof.
 * The host supplies the inventory, the start and file facts and the
   publication. A proof does not cover the tools (DECIDE-5).
 * A link shows the order of acceptance and not a time.
+* A link shows that the named session ran the same action with the same
+  outputs. It does not show which run made the present cache entry. See
+  [Links](#links).
 * No Linux evidence.
 
 ## Size table and aggregation
@@ -487,23 +534,37 @@ stay equal.
 
 ## State of the code
 
-This is the state after U3. A unit that changes a part also changes this
-section.
+This is the state at the end of U4. A unit that changes a part also changes
+this section.
 
 | Part | State |
 | --- | --- |
 | Statement, proof file, link tags and transcript | Built |
 | `verify PROOF STATEMENT` for a statement with no link | Built |
-| `build --session` | Built for a run with no hit |
-| Link entries and links (U4) | Not built. A run with a hit gives NoProof with LinkMissing. |
-| `--record` and accepted records (U5) | Not built. `verify` refuses a statement with a link (SESSION_LINK_UNKNOWN). With `--record` it also refuses a statement with no link (SESSION_RECORD). |
+| `build --session` | Built, also for a run with hits |
+| Link entries (U4) | Built. `build --session` writes one for each action that it ran, and reads one for each hit. |
+| Links in the statement (U4) | Built. Each hit has one link. A hit with no good link entry gives LinkMissing. |
+| Step 5 of `verify` (U4) | Built. With `--record` it reads the record of each maker. |
+| Steps 6 and 8, the write of a record (U5) | Not built. With `--record` a statement that passes step 5 gives SESSION_RECORD. |
+| SESSION_REPLAY, and Accepted with FirstUse (U5) | Not built. No command gives these replies. |
 | MCP tool (U6) and HTTP route (U7) | Not built |
 | Size table and aggregation (U8) | Not built |
+
+Thus before U5 `verify` accepts no statement with a link. If such a
+statement passes step 4, it gives SESSION_LINK_UNKNOWN without `--record`.
+With `--record` it gives the fault of step 5, or SESSION_RECORD if step 5
+finds no fault. In each case `verify` does not come to step 7. Only
+`build --session` checks the proof of such a statement, before it writes
+a file.
+
+No command writes a record before U5. The test `s12-refuse-test` makes the
+records for step 5 itself. Its rows F07, O16, L17 and U02 want
+SESSION_REPLAY. They get SESSION_RECORD, so this test fails until U5.
 
 ## Rules made clear after the acceptance
 
 The owner accepted the contract on 2026-12-24 in three points. The late test
-cases then showed gaps. These rules fill them. They change none of the three
+cases and the preparation of U4 then showed gaps. These rules fill them. They change none of the three
 points, no format and no size. The owner did not see them before the
 acceptance.
 
@@ -519,3 +580,15 @@ acceptance.
 7. A fault in the HTTP head gets its reply before the body arrives. After an
    error reply the server discards input for at most 1 s.
 8. The 30 s of an HTTP request start when the connection is accepted.
+9. The file name of a link entry has lower case hex digits.
+10. An old link entry can have the right B after a run with no session or
+    with no proof. An earlier text said that this cannot occur. See
+    [Links](#links) for what the link then shows.
+11. An interrupt after the rename does not stop the link entries. A kill can
+    leave a temporary file with a blinder in the links directory.
+12. The write of a link entry does not replace a symbolic link, a directory
+    or a FIFO. A hit counts such a name as missing.
+13. After a loss of power a link entry can be there with no RUN.proof, and
+    RUN.proof with no link entry.
+14. A record that is a symbolic link gives SESSION_RECORD. DIR can be a
+    symbolic link.

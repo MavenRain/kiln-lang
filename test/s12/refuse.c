@@ -9,6 +9,7 @@
 #include "plan.h"
 
 enum { LIMIT_MS = 20000, S9_AT = 48, S9_SIZE = 510, SYMBOLS = 3, GROUPS = 5 };
+enum { D_S9_SIZE = 784, RULE_SIZE = 137 };
 
 typedef struct {
     const char *title;
@@ -63,6 +64,50 @@ static int same_at(Object o, size_t off, const unsigned char *want, size_t n, co
         ? 1 : setup_fault("the base files do not agree", what);
 }
 
+static int add_word(Blob *b, unsigned v)
+{
+    unsigned char w[4];
+    w[0] = v & 255;
+    w[1] = v >> 8 & 255;
+    w[2] = v >> 16 & 255;
+    w[3] = v >> 24 & 255;
+    return blob_add(b, w, 4);
+}
+
+/* A link of this slot to the same slot of the maker. */
+static int add_link(Blob *b, unsigned slot, unsigned maker, const unsigned char digest[32])
+{
+    return add_word(b, slot) && blob_fill(b, maker, 32) && blob_add(b, digest, 32) && add_word(b, slot);
+}
+
+/* Make D from B. Its rules are P, P again, Q and R. R is Q with its files
+   s/c and o/c. The representatives are the slots 0, 2 and 3, all with a
+   hit. The tags are those of A for slots 0 and 2, and 33 for slot 3. */
+static int base_d(void)
+{
+    static const unsigned decision[8] = {1, 0, 1, 1, 0, 0, 0, 0};
+    const unsigned char *b = object[OBJ_B].p;
+    unsigned char r[RULE_SIZE];
+    Blob *d = &object[OBJ_D];
+    unsigned i;
+    int ok;
+    memcpy(r, b + 217, RULE_SIZE);
+    r[106] = r[121] = r[136] = 'c';
+    ok = blob_add(d, b, 12) && blob_fill(d, 0x55, 32) && add_word(d, D_S9_SIZE)
+        && blob_add(d, b + 48, 16) && add_word(d, 4) && blob_add(d, b + 68, 4)
+        && add_word(d, 4) && blob_add(d, b + 76, 4)
+        && blob_add(d, b + 80, RULE_SIZE) && blob_add(d, b + 80, RULE_SIZE)
+        && blob_add(d, b + 217, RULE_SIZE) && blob_add(d, r, RULE_SIZE) && blob_add(d, b + 354, 12);
+    for (i = 0; ok && i < 8; ++i)
+        ok = add_word(d, decision[i]) && add_word(d, 0);
+    ok = ok && blob_add(d, b + 430, 128)
+        && add_word(d, 3) && blob_add(d, b + 562, 64) && blob_fill(d, 0x33, 32)
+        && add_word(d, 3) && add_link(d, 0, 0x11, symbol[0].bytes)
+        && add_link(d, 2, 0x11, symbol[0].bytes) && add_link(d, 3, 0x44, symbol[0].bytes)
+        && blob_add(d, b + 774, 32);
+    return ok && (d->n == 1184 ? 1 : setup_fault("wrong length", "D"));
+}
+
 /* Load the bases and compare them with each other. */
 static int bases(void)
 {
@@ -89,19 +134,21 @@ static int bases(void)
         && same_at(OBJ_RECORD_A, 40, symbol[0].bytes, 32, "the record of A and A")
         && same_at(OBJ_RECORD_B, 40, symbol[1].bytes, 32, "the record of B and B")
         && (sealed(&object[OBJ_RECORD_A]) ? 1 : setup_fault("wrong last field", "A.record.bin"))
-        && (sealed(&object[OBJ_RECORD_B]) ? 1 : setup_fault("wrong last field", "B.record.bin"));
+        && (sealed(&object[OBJ_RECORD_B]) ? 1 : setup_fault("wrong last field", "B.record.bin"))
+        && base_d();
     blob_free(&plan);
     return ok;
 }
 
-/* The S9 check must accept the S9 statement in A, B and C. */
+/* The S9 check must accept the S9 statement in A, B, C and D. */
 static void plans(void)
 {
-    static const Object list[3] = {OBJ_A, OBJ_B, OBJ_C};
-    static const char *const names[3] = {"A", "B", "C"};
+    static const Object list[4] = {OBJ_A, OBJ_B, OBJ_C, OBJ_D};
+    static const char *const names[4] = {"A", "B", "C", "D"};
+    static const size_t sizes[4] = {S9_SIZE, S9_SIZE, S9_SIZE, D_S9_SIZE};
     unsigned i;
-    for (i = 0; i < 3; ++i) {
-        plan_fault[list[i]] = s9_check(object[list[i]].p + S9_AT, S9_SIZE);
+    for (i = 0; i < 4; ++i) {
+        plan_fault[list[i]] = s9_check(object[list[i]].p + S9_AT, sizes[i]);
         printf("base %s: the S9 check gives %s\n", names[i],
                plan_fault[list[i]] ? plan_fault[list[i]] : "accepted");
     }
@@ -181,18 +228,20 @@ static int make_bytes(const Case *c, Bench *b)
     return ok;
 }
 
-/* A file with mode 000. It must be closed to this user also. */
-static int closed_file(int dir, const char *name, const Blob *bytes)
+/* An entry with mode 000 must be closed to this user also. */
+static int closed_entry(int dir, const char *name)
 {
-    int fd;
-    if (!file_make(dir, name, bytes, 0))
-        return 0;
-    fd = openat(dir, name, O_RDONLY | O_CLOEXEC);
+    int fd = openat(dir, name, O_RDONLY | O_CLOEXEC);
     if (fd < 0 && errno == EACCES)
         return 1;
     if (fd >= 0)
         close(fd);
     return setup_fault("mode 000 is open, do not run as root", name);
+}
+
+static int closed_file(int dir, const char *name, const Blob *bytes)
+{
+    return file_make(dir, name, bytes, 0) && closed_entry(dir, name);
 }
 
 static int place(int dir, const char *where, const char *name, const Blob *bytes, FileKind kind)
@@ -223,6 +272,18 @@ static int place(int dir, const char *where, const char *name, const Blob *bytes
     return ok ? 1 : setup_fault("cannot place", name);
 }
 
+/* What a symbolic link in DIR has as its text. */
+static const char record_target[] = "../record.target";
+
+/* DIR is open as AT. */
+static int place_record(int dir, int at, DirForm form, const char *name, const Blob *bytes, unsigned mode)
+{
+    if (form == DIR_LINKED)
+        return file_make(dir, "record.target", bytes, mode)
+            && (symlinkat(record_target, at, name) ? setup_fault("cannot link", name) : 1);
+    return mode ? file_make(at, name, bytes, mode) : closed_file(at, name, bytes);
+}
+
 static int place_state(int dir, const Case *c, Bench *b)
 {
     const StateDef *s = state_of(c->state);
@@ -233,6 +294,8 @@ static int place_state(int dir, const Case *c, Bench *b)
     b->state = s;
     if (!s->exists)
         return 1;
+    if (s->form == DIR_AS_FILE)
+        return file_make(dir, "record", &b->none, 0600);
     if (mkdirat(dir, "record", 0700))
         return setup_fault("cannot make", "record");
     at = openat(dir, "record", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -243,15 +306,17 @@ static int place_state(int dir, const Case *c, Bench *b)
         const Blob *from = object_at(f->bytes);
         unsigned k;
         for (k = 0; k < 32; ++k)
-            snprintf(b->name[i] + 2*k, 3, "%02x", f->id);
+            snprintf(b->name[i] + 2*k, 3, f->capitals ? "%02X" : "%02x", f->id);
         b->expect[i].name = b->name[i];
         b->expect[i].bytes = &b->record[i];
         b->expect[i].mode = f->mode;
         ok = from && edit_apply(from, f->edit, &known, &b->record[i])
-            && (f->mode ? file_make(at, b->name[i], &b->record[i], f->mode)
-                        : closed_file(at, b->name[i], &b->record[i]));
+            && place_record(dir, at, s->form, b->name[i], &b->record[i], f->mode);
     }
     close(at);
+    if (ok && s->form == DIR_CLOSED)
+        ok = fchmodat(dir, "record", 0, 0) ? setup_fault("cannot close", "record")
+                                           : closed_entry(dir, "record");
     return ok;
 }
 
@@ -279,11 +344,53 @@ static int stream_same(const char *label, const char *what, const Blob *got, con
     return 0;
 }
 
+/* Mode 000 hides what is in DIR. Test the mode, then open DIR and list it. */
+static int closed_same(const char *record, const Bench *b, char *why, size_t size)
+{
+    struct stat st;
+    if (lstat(record, &st) || !S_ISDIR(st.st_mode) || (st.st_mode & 07777) || chmod(record, 0700)) {
+        snprintf(why, size, "it is not a directory with mode 0");
+        return 0;
+    }
+    return dir_same(record, b->expect, b->state->count, why, size);
+}
+
+/* Test the link, then put its target in its place and compare DIR as usual. */
+static int linked_same(const char *record, const Bench *b, char *why, size_t size)
+{
+    char name[S12_PATH], target[S12_PATH], to[sizeof(record_target)];
+    if (!path_join(name, sizeof(name), record, b->name[0])
+        || !path_join(target, sizeof(target), record, record_target)
+        || readlink(name, to, sizeof(to)) != sizeof(record_target) - 1
+        || memcmp(to, record_target, sizeof(record_target) - 1) || rename(target, name)) {
+        snprintf(why, size, "the symbolic link or its target is not there");
+        return 0;
+    }
+    return dir_same(record, b->expect, b->state->count, why, size);
+}
+
+static int form_same(const char *record, const Bench *b, char *why, size_t size)
+{
+    DirFile file = {NULL, NULL, 0600};
+    switch (b->state->form) {
+    case DIR_OPEN:
+        return dir_same(record, b->expect, b->state->count, why, size);
+    case DIR_CLOSED:
+        return closed_same(record, b, why, size);
+    case DIR_AS_FILE:
+        file.name = record;
+        file.bytes = &b->none;
+        return dir_file_same(AT_FDCWD, &file, why, size);
+    case DIR_LINKED:
+        return linked_same(record, b, why, size);
+    }
+    return 0;
+}
+
 static int state_same(const char *label, const char *record, const Bench *b)
 {
     char why[256] = "the directory is there, want no directory";
-    int ok = b->state->exists ? dir_same(record, b->expect, b->state->count, why, sizeof(why))
-                              : path_absent(record);
+    int ok = b->state->exists ? form_same(record, b, why, sizeof(why)) : path_absent(record);
     if (!ok)
         printf("FAIL %s DIR after: %s\n", label, why);
     return ok;
@@ -329,7 +436,9 @@ static int launch(int dir, const char *where, const Case *c, const char *label, 
    and then its directory stays too. */
 static void clean(int home, int dir, const char *where, const char *label, const Bench *b)
 {
-    static const char *const names[] = {"record", "statement", "statement.target", "proof", "proof.target"};
+    static const char *const names[] = {
+        "record", "record.target", "statement", "statement.target", "proof", "proof.target"
+    };
     unsigned i;
     int at = openat(dir, "record", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     for (i = 0; at >= 0 && i < 2; ++i)

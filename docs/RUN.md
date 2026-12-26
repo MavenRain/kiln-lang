@@ -410,7 +410,8 @@ fixed and observed words. See the [event checks](../test/observe.h).
 Keep the S5 enumeration of legal event orders separate. These tests
 give no proof of a real run. The [S8 component](PROOF.md) keeps
 its proof hashes separate from file digests and persistent keys.
-No hit contains a proof link yet.
+A cache entry contains no proof link. With `build --session` the
+[session statement](SESSION.md#links) has one link for each hit.
 
 ## Supplying a traversal to S9
 
@@ -432,4 +433,5 @@ witnesses separate from byte mode. A verified proof binds the
 steps to the public inputs. The host still checks the processes,
 repeated results, staging, journal and publication. Failures and
 cuts stay in the file and worker tests. Preserve both B12 and B13
-counterexamples. S12 still needs a use record and links for hits.
+counterexamples. [S12](SESSION.md#state-of-the-code) has links for
+hits. It still needs the write of a use record.

@@ -6,7 +6,7 @@
 
 #include <stddef.h>
 
-typedef enum { OBJ_A, OBJ_B, OBJ_C, OBJ_RECORD_A, OBJ_RECORD_B, OBJ_COUNT } Object;
+typedef enum { OBJ_A, OBJ_B, OBJ_C, OBJ_D, OBJ_RECORD_A, OBJ_RECORD_B, OBJ_COUNT } Object;
 
 /* How a file is in the case directory. */
 typedef enum {
@@ -23,23 +23,34 @@ typedef enum { OF_X, OF_A } ProofOf;
 typedef enum { RECORDED, PLAIN, EXCHANGED } Form;
 
 typedef enum {
-    ST_ABSENT, ST_D0, ST_DA, ST_DAB, ST_ONLY_B, ST_A_DAMAGED, ST_A_RENAMED, ST_A_MAGIC, ST_A_CLOSED
+    ST_ABSENT, ST_D0, ST_DA, ST_DAB, ST_ONLY_B, ST_A_DAMAGED, ST_A_RENAMED, ST_A_MAGIC, ST_A_CLOSED,
+    ST_A_SHORT, ST_A_LONG, ST_A_DECISION, ST_A_REPEAT, ST_A_CAPITALS, ST_BY_SLOT, ST_OTHER_TAG,
+    ST_DIR_CLOSED, ST_DIR_FILE, ST_A_LINKED
 } DirState;
+
+/* The form of a DIR that exists. DIR_LINKED: its one record is a symbolic link
+   to a file beside DIR. */
+typedef enum { DIR_OPEN, DIR_CLOSED, DIR_AS_FILE, DIR_LINKED } DirForm;
 
 typedef struct {
     unsigned id; /* the file name is this byte 32 times, in hex */
     Object bytes;
     const char *edit;
     unsigned mode;
+    int capitals; /* the hex digits of the name are upper case */
 } StateFile;
 
 typedef struct {
     int exists;
     unsigned count;
     StateFile file[2];
+    DirForm form;
 } StateDef;
 
 #define NO_FILE {0, OBJ_RECORD_A, "", 0}
+/* The last field of this record is wrong. A link to it in a later slot gives
+   SESSION_RECORD only if step 5 accepts each link before it. */
+#define DAMAGED_44 {0x44, OBJ_RECORD_A, "SET 8 32 11*32 -> 44*32", 0600}
 
 static const StateDef *state_of(DirState s)
 {
@@ -52,6 +63,27 @@ static const StateDef *state_of(DirState s)
     static const StateDef renamed = {1, 1, {{0x66, OBJ_RECORD_A, "", 0600}, NO_FILE}};
     static const StateDef magic = {1, 1, {{0x11, OBJ_RECORD_A, "SET 7 1 31 -> 32 ; SEAL", 0600}, NO_FILE}};
     static const StateDef closed = {1, 1, {{0x11, OBJ_RECORD_A, "", 0}, NO_FILE}};
+    static const StateDef cut = {1, 1, {{0x11, OBJ_RECORD_A, "CUT 359 1 ; SEAL", 0600}, NO_FILE}};
+    static const StateDef extended = {1, 1, {{0x11, OBJ_RECORD_A, "ADD 00", 0600}, NO_FILE}};
+    static const StateDef decision = {1, 1, {
+        {0x11, OBJ_RECORD_A, "SET 72 4 02000000 -> 04000000 ; SEAL", 0600}, NO_FILE}};
+    static const StateDef repeat = {1, 2, {
+        {0x11, OBJ_RECORD_A, "SET 72 4 02000000 -> 03000000 ; SEAL", 0600}, DAMAGED_44}};
+    /* A good record, but its name is not one of a record. */
+    static const StateDef capitals = {1, 1, {
+        {0xab, OBJ_RECORD_A, "SET 8 32 11*32 -> ab*32 ; SEAL", 0600, 1}, NO_FILE}};
+    /* The maker has the action of slot 0 again in slot 1, as statement D. */
+    static const StateDef by_slot = {1, 2, {
+        {0x11, OBJ_RECORD_A,
+         "SET 76 4 02000000 -> 00000000 ; SET 80 4 00000000 -> 02000000 ; SWAP 136 168 32 ; SEAL", 0600},
+        DAMAGED_44}};
+    /* The maker has three actions. The tag that D wants is in slot 1. */
+    static const StateDef other_tag = {1, 2, {
+        {0x11, OBJ_RECORD_A, "SET 80 4 00000000 -> 02000000 ; SET 168 32 00*32 -> 77*32 ; SEAL", 0600},
+        DAMAGED_44}};
+    static const StateDef dir_closed = {1, 0, {NO_FILE, NO_FILE}, DIR_CLOSED};
+    static const StateDef dir_file = {1, 0, {NO_FILE, NO_FILE}, DIR_AS_FILE};
+    static const StateDef linked = {1, 1, {{0x11, OBJ_RECORD_A, "", 0600}, NO_FILE}, DIR_LINKED};
     switch (s) {
     case ST_ABSENT: return &absent;
     case ST_D0: return &d0;
@@ -62,6 +94,16 @@ static const StateDef *state_of(DirState s)
     case ST_A_RENAMED: return &renamed;
     case ST_A_MAGIC: return &magic;
     case ST_A_CLOSED: return &closed;
+    case ST_A_SHORT: return &cut;
+    case ST_A_LONG: return &extended;
+    case ST_A_DECISION: return &decision;
+    case ST_A_REPEAT: return &repeat;
+    case ST_A_CAPITALS: return &capitals;
+    case ST_BY_SLOT: return &by_slot;
+    case ST_OTHER_TAG: return &other_tag;
+    case ST_DIR_CLOSED: return &dir_closed;
+    case ST_DIR_FILE: return &dir_file;
+    case ST_A_LINKED: return &linked;
     }
     return NULL;
 }
@@ -198,6 +240,9 @@ static const Case case_table[] = {
           "SET 626 4 02000000 -> 03000000 ; INS 774 02000000 11*32 @H(A) 00000000", 878, ST_DA,
           "SESSION_LINK_WRONG"),
     ROW_X("L05", "", OBJ_B, "", 806, ST_D0, "SESSION_LINK_UNKNOWN"),
+    /* The name in DIR is AB 32 times. Some volumes ignore case, but step 5 does not. */
+    ROW_X("L05", "b", OBJ_B, "SET 634 32 11*32 -> ab*32 ; SET 706 32 11*32 -> ab*32", 806, ST_A_CAPITALS,
+          "SESSION_LINK_UNKNOWN"),
     ROW_X("L06", "", OBJ_B, "SET 634 32 11*32 -> 99*32", 806, ST_DA, "SESSION_LINK_UNKNOWN"),
     {"L07", "", OBJ_B, "", 806, AS_FILE, PLAN_ANY,
      OF_X, "", 49, AS_FILE, ST_ABSENT, PLAIN, "SESSION_LINK_UNKNOWN"},
@@ -206,11 +251,27 @@ static const Case case_table[] = {
           "SET 634 32 11*32 -> 22*32 ; SET 666 32 @H(A) -> @H(B) ; "
           "SET 706 32 11*32 -> 22*32 ; SET 738 32 @H(A) -> @H(B)", 806, ST_DAB, "SESSION_LINK_WRONG"),
     ROW_X("L10", "", OBJ_B, "SET 770 4 01000000 -> 02000000", 806, ST_DA, "SESSION_LINK_WRONG"),
+    ROW_X("L10", "b", OBJ_B, "", 806, ST_A_DECISION, "SESSION_LINK_WRONG"),
+    ROW_X("L10", "c", OBJ_B, "SET 706 32 11*32 -> 44*32", 806, ST_A_REPEAT, "SESSION_RECORD"),
     ROW_X("L11", "", OBJ_B, "SET 562 32 @T(44*32,b0*32) -> 99*32", 806, ST_DA, "SESSION_LINK_WRONG"),
     ROW_X("L12", "", OBJ_B, "SET 698 4 00000000 -> 01000000 ; SET 770 4 01000000 -> 00000000", 806, ST_DA,
           "SESSION_LINK_WRONG"),
     ROW_X("L13", "", OBJ_B, "SET 770 4 01000000 -> 00000000", 806, ST_DA, "SESSION_LINK_WRONG"),
+    /* Slot 2 of D is representative 1. The tags of a statement are by
+       representative and those of a record are by slot. */
+    ROW_X("L13", "b", OBJ_D, "", 1184, ST_BY_SLOT, "SESSION_RECORD"),
+    ROW_X("L13", "c", OBJ_D, "SWAP 868 900 32", 1184, ST_BY_SLOT, "SESSION_LINK_WRONG"),
+    ROW_X("L13", "d", OBJ_D, "", 1184, ST_OTHER_TAG, "SESSION_LINK_WRONG"),
     ROW_X("L14", "", OBJ_B, "", 806, ST_A_DAMAGED, "SESSION_RECORD"),
+    /* The link of slot 1 is wrong in b to g. It shows a test that is absent. */
+    ROW_X("L14", "b", OBJ_B, "SET 770 4 01000000 -> 00000000", 806, ST_A_MAGIC, "SESSION_RECORD"),
+    ROW_X("L14", "c", OBJ_B, "SET 770 4 01000000 -> 00000000", 806, ST_A_CLOSED, "SESSION_RECORD"),
+    ROW_X("L14", "d", OBJ_B, "SET 770 4 01000000 -> 00000000", 806, ST_A_SHORT, "SESSION_RECORD"),
+    ROW_X("L14", "e", OBJ_B, "SET 770 4 01000000 -> 00000000", 806, ST_A_LONG, "SESSION_RECORD"),
+    ROW_X("L14", "f", OBJ_B,
+          "SET 634 32 11*32 -> 66*32 ; SET 706 32 11*32 -> 66*32 ; SET 770 4 01000000 -> 00000000", 806,
+          ST_A_RENAMED, "SESSION_RECORD"),
+    ROW_X("L14", "g", OBJ_B, "SET 770 4 01000000 -> 00000000", 806, ST_A_LINKED, "SESSION_RECORD"),
     ROW_X("L15", "", OBJ_B, "SET 634 32 11*32 -> 22*32 ; SET 706 32 11*32 -> 22*32", 806, ST_DA,
           "SESSION_LINK_UNKNOWN"),
     ROW_X("L16", "", OBJ_B,
@@ -222,6 +283,13 @@ static const Case case_table[] = {
     ROW_X("U02", "", OBJ_A, "SET 630 32 ee*32 -> ef*32", 662, ST_DA, "SESSION_REPLAY"),
     ROW_X("U07", "", OBJ_A, "SET 12 32 11*32 -> 66*32", 662, ST_A_RENAMED, "SESSION_RECORD"),
     ROW_X("U12", "", OBJ_B, "", 806, ST_ABSENT, "SESSION_RECORD"),
+    ROW_X("U12", "b", OBJ_B, "", 806, ST_DIR_CLOSED, "SESSION_RECORD"),
+    ROW_X("U12", "c", OBJ_B, "", 806, ST_DIR_FILE, "SESSION_RECORD"),
+    /* Step 5 opens DIR for a statement with no link too. Until U5 a DIR that opens
+       gives SESSION_RECORD too, so s12-session-witness-test checks that step. */
+    ROW_X("U12", "d", OBJ_A, "", 662, ST_ABSENT, "SESSION_RECORD"),
+    ROW_X("U12", "e", OBJ_A, "", 662, ST_DIR_CLOSED, "SESSION_RECORD"),
+    ROW_X("U12", "f", OBJ_A, "", 662, ST_DIR_FILE, "SESSION_RECORD"),
     ROW_X("U14", "", OBJ_A, "", 662, ST_A_MAGIC, "SESSION_RECORD"),
     ROW_X("U15", "", OBJ_A, "", 662, ST_A_CLOSED, "SESSION_RECORD"),
 };

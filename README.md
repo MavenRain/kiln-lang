@@ -77,7 +77,7 @@ bound and the checked compiler target.
 | Ask why a step reruns, or what a change reaches | Yes. `explain` and `impact` give typed reasons. |
 | See a plan before running it | Yes. `dry-run` spawns and writes nothing. |
 | Prove a law about a build graph | Yes. Laws are kernel paths. |
-| Give a third party a proof that a build ran by its plan | S9 checks bounded steps locally. S12 needs run records and links. Hiding remains a goal. |
+| Give a third party a proof that a build ran by its plan | [Session proofs](docs/SESSION.md#state-of-the-code) can include cache hits. The verifier still needs replay records to accept them. Hiding remains a goal. |
 | Keep an existing Ninja, Make, Nix or IDE flow | Yes, by export. Each export lists the guarantees it drops. |
 | Prove that a compiler produced a correct object | No. Tool processes are outside the proof. |
 | Write a general script or service | No. Use a general language. |
@@ -325,8 +325,11 @@ S6 covers file and process effects, the content store, the action cache,
 `dry-run`, `explain`, `impact` and B8 to B16. S7 covers the scheduler
 and the first self-build. The S7 checks use a macOS host.
 S8 tests masked FRI in C. S9 checks one bounded traversal.
-S12 still needs a proof for each run with links to earlier hits.
 S9 accepts replay under the same public input.
+In S12, `build --session` can prove a run with cache hits. Each hit
+links to a session that ran the action and got the same outputs.
+The [session verifier](docs/SESSION.md#state-of-the-code) checks maker
+records but cannot yet accept a statement with links.
 S10 covers the native runner and its C99 source. The S10 checks use a
 macOS arm64 host with TinyCC. Linux x86_64 and Linux aarch64 are
 [not tested](docs/NATIVE.md#9-platforms-and-open-linux-evidence).
