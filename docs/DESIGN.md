@@ -402,6 +402,8 @@ Chosen by the owner on 2026-12-21:
 - Each hit in a [session proof](SESSION.md#links) refers to a session
   that ran the same action and got the same outputs. A later build can
   write the cache entry again while the link still names that session.
+  With `--record DIR` the verifier reads the record of that session in
+  DIR, and it writes a record of each session that it accepts.
   S12 compares the cost of recursive aggregation with one session
   proof per run with links by commitment.
 - `langc verify PROOF STATEMENT` is C99. The same check is an MCP tool

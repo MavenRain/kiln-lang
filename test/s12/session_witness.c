@@ -34,6 +34,9 @@ static FsCode watched_recover(BuildTree *tree);
 static void watched_free(void *p);
 static int watched_flush(FILE *out);
 static int watched_sync(int fd);
+static int watched_link(int from, const char *old, int to, const char *name, int flags);
+static int watched_unlink(int root, const char *path, int flags);
+static int watched_mask(int how, const sigset_t *set, sigset_t *old);
 static void note_print(void);
 #define air_prove_session watched_prove
 #define air_verify_session watched_verify
@@ -44,9 +47,15 @@ static void note_print(void);
 #define free watched_free
 #define fflush watched_flush
 #define fsync watched_sync
+#define linkat watched_link
+#define unlinkat watched_unlink
+#define sigprocmask watched_mask
 #define printf(...) (note_print(), printf(__VA_ARGS__))
 #include "../../src/runproof.c"
 #undef printf
+#undef sigprocmask
+#undef unlinkat
+#undef linkat
 #undef fsync
 #undef fflush
 #undef free
@@ -540,10 +549,11 @@ typedef enum {
     CALL_STATEMENT_LIMIT, CALL_PROOF_LIMIT, CALL_ENTRY_LIMIT, CALL_RENAMED_INT
 } CallMode;
 
-/* The points in the store where the test reads the mask. */
+/* The points in the store where the test reads the mask. The last four are those of
+   `verify`. */
 enum {
     AT_SYNC = 1, AT_PROOF_SYNC = 2, AT_WRITE = 4, AT_PROOF_WRITE = 8, AT_REMOVE = 16,
-    AT_ENTRY = 32
+    AT_ENTRY = 32, AT_RECORD_SYNC = 64, AT_LINK = 128, AT_UNLINK = 256, AT_DIR_SYNC = 512
 };
 
 static CallMode call_mode;
@@ -626,11 +636,131 @@ static void note_store(unsigned point)
     points_open |= mask_is(&want) ? 0 : point;
 }
 
+/* The calls of `verify` that the test sees. A letter stands for each of them. */
+enum {
+    ON_PROOF = 'V', ON_SYNC = 'F', ON_LINK = 'L', ON_UNLINK = 'U', ON_DIR_SYNC = 'D',
+    ON_PRINT = 'P', ON_FLUSH = 'W', ON_MASK = 'M'
+};
+
+/* What a different process gives the name of the record during step 7. */
+typedef enum { RIVAL_NONE, RIVAL_RECORD, RIVAL_DAMAGED, RIVAL_DIR } Rival;
+
+/* What happens in one run of `verify`. The signal comes after the real work of its
+   call, but before the flush of stdout and before the mask of reply_begin. A call with
+   a fault does no work. LIMITED is a file size limit from the end of step 7 to the call
+   of unlinkat. */
+typedef struct {
+    char sig_at;
+    int sig;
+    char fault_at;
+    Rival rival;
+    int refused; /* step 7 refuses the proof */
+    int limited;
+} VerifyEvent;
+
+static const VerifyEvent *verify_run; /* NULL outside air_verify_files */
+static char calls_seen[16]; /* the letters in the order of the calls */
+static unsigned struck;     /* the events that did happen */
+static unsigned strays;     /* calls with another file, digest or DIR than the run has */
+static struct stat record_file, record_dir; /* the file of the first fsync, and DIR */
+static char temporary[64];  /* the source of the last link */
+static char stayed[64];     /* a temporary file of an earlier run in DIR, with the record of A */
+static int files_left;      /* descriptors that the last run did not close */
+static struct rlimit full_size;
+
+static void see_call(char call)
+{
+    size_t n = strlen(calls_seen);
+    if (n + 1 < sizeof(calls_seen))
+        calls_seen[n] = call;
+    else
+        ++strays;
+}
+
+static void strike(char call)
+{
+    if (verify_run->sig_at != call)
+        return;
+    ++struck;
+    NEED(!raise(verify_run->sig));
+}
+
+static int fails(char call, int code)
+{
+    if (verify_run->fault_at != call)
+        return 0;
+    ++struck;
+    errno = code;
+    return 1;
+}
+
+static int one_file(const struct stat *a, const struct stat *b)
+{
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
+}
+
+/* The first call is for the record with all its bytes, the second one for DIR. */
+static int verify_sync(int fd)
+{
+    struct stat st;
+    int end, first = !syncs++;
+    char call = first ? ON_SYNC : ON_DIR_SYNC;
+    note_store(first ? AT_RECORD_SYNC : AT_DIR_SYNC);
+    see_call(call);
+    NEED(!fstat(fd, &st));
+    if (first)
+        record_file = st;
+    strays += first ? !S_ISREG(st.st_mode) || st.st_size != SV_RECORD_BYTES :
+              syncs != 2 || !one_file(&st, &record_dir);
+    if (fails(call, EIO))
+        return -1;
+    end = fsync(fd);
+    strike(call);
+    return end;
+}
+
+static int watched_link(int from, const char *old, int to, const char *name, int flags)
+{
+    struct stat st;
+    int end;
+    note_store(AT_LINK);
+    see_call(ON_LINK);
+    strays += fstatat(from, old, &st, AT_SYMLINK_NOFOLLOW) || !one_file(&st, &record_file);
+    snprintf(temporary, sizeof(temporary), "%s", old);
+    if (fails(ON_LINK, EPERM))
+        return -1;
+    end = linkat(from, old, to, name, flags);
+    strike(ON_LINK);
+    return end;
+}
+
+static int watched_unlink(int root, const char *path, int flags)
+{
+    note_store(AT_UNLINK);
+    see_call(ON_UNLINK);
+    if (verify_run->limited) {
+        ++struck;
+        NEED(!setrlimit(RLIMIT_FSIZE, &full_size));
+    }
+    return fails(ON_UNLINK, EIO) ? -1 : unlinkat(root, path, flags);
+}
+
+/* The set of reply_begin has SIGINT and not SIGTERM. That of the store has the two. */
+static int watched_mask(int how, const sigset_t *set, sigset_t *old)
+{
+    if (verify_run && how == SIG_BLOCK && sigismember(set, SIGINT) == 1 &&
+        !sigismember(set, SIGTERM))
+        strike(ON_MASK);
+    return sigprocmask(how, set, old);
+}
+
 static void note_print(void)
 {
     sigset_t now;
     if (prints++)
         return;
+    if (verify_run)
+        see_call(ON_PRINT);
     NEED(!sigprocmask(SIG_BLOCK, NULL, &now));
     print_held = sigismember(&now, SIGINT) == 1;
 }
@@ -647,6 +777,8 @@ static void mark_fault(FILE *out)
 static int watched_flush(FILE *out)
 {
     int end, first = !flushes++, line = prints > 0;
+    if (verify_run)
+        strike(ON_FLUSH);
     if ((first && call_mode == CALL_FLUSH_FAULT) || (line && call_mode == CALL_LINE_FAULT)) {
         mark_fault(out);
         errno = EIO;
@@ -661,11 +793,13 @@ static int watched_flush(FILE *out)
     return end;
 }
 
-/* The second call is that of the proof file. */
+/* In `build` the second call is that of the proof file. */
 static int watched_sync(int fd)
 {
     struct stat st;
     int end;
+    if (verify_run)
+        return verify_sync(fd);
     note_store(++syncs == 2 ? AT_PROOF_SYNC : AT_SYNC);
     if (syncs != 2)
         return fsync(fd);
@@ -730,11 +864,15 @@ static AirError watched_prove(const AirStatement *s, const AirWitness *w,
     return AIR_OK;
 }
 
+static AirError verify_proof(const AirSessionDigest *digest, const unsigned char *data, size_t n);
+
 /* The fake one accepts only the proof, the root and the digest of the fake prover. */
 static AirError watched_verify(const AirStatement *s, const AirTags *tags,
                                const AirSessionDigest *session, const AirInitial *first,
                                const unsigned char *data, size_t n)
 {
+    if (verify_run)
+        return verify_proof(session, data, n);
     if (prover == PROVE_REAL)
         return air_verify_session(s, tags, session, first, data, n);
     if (prover == PROVE_REFUSED)
@@ -2033,14 +2171,34 @@ static void mask_checks(const char *base)
     note("F24 the action of SIGXFSZ comes back after a fault", size_kept);
 }
 
+/* A child that a signal ends has the exit -SIGNAL here. */
+static int child_end(pid_t child)
+{
+    int end = 0;
+    NEED(waitpid(child, &end, 0) == child);
+    return WIFEXITED(end) ? WEXITSTATUS(end) : -WTERMSIG(end);
+}
+
+/* A short read or a line too large for TEXT cannot match the expected output. */
+static size_t read_stdout(int state, char *text, size_t cap)
+{
+    int fd = openat(state, "stdout", O_RDONLY | O_CLOEXEC);
+    struct stat st;
+    ssize_t n;
+    NEED(fd >= 0 && !fstat(fd, &st));
+    n = pread(fd, text, cap - 1, 0);
+    NEED(n >= 0 && !close(fd));
+    text[n] = 0;
+    return n == st.st_size ? (size_t)n : cap;
+}
+
 /* SIGXFSZ has its default action here, which ends the process. So session_end
-   runs in a child. A child that a signal ends has the exit -SIGNAL here. */
+   runs in a child. */
 static void limit_end(const char *base, const char *name, CallMode mode)
 {
     char text[512];
     BuildTree tree;
-    int got, fd, end = 0;
-    ssize_t n;
+    int got;
     pid_t child;
     new_state(base, &tree);
     NEED(!fflush(stdout));
@@ -2053,13 +2211,8 @@ static void limit_end(const char *base, const char *name, CallMode mode)
         fflush(stdout);
         _exit(got);
     }
-    NEED(waitpid(child, &end, 0) == child);
-    got = WIFEXITED(end) ? WEXITSTATUS(end) : -WTERMSIG(end);
-    fd = openat(tree.state, "stdout", O_RDONLY | O_CLOEXEC);
-    NEED(fd >= 0);
-    n = pread(fd, text, sizeof(text) - 1, 0);
-    NEED(n >= 0 && !close(fd));
-    text[n] = 0;
+    got = child_end(child);
+    read_stdout(tree.state, text, sizeof(text));
     note_end(name, got == 1 && reason_line(text, "StoreFault", AIR_OK) &&
              !names_in(tree.state, "sessions"), got, text);
     tree_close(&tree);
@@ -2491,10 +2644,10 @@ static void changed_statement(const char *part, size_t at)
     proven.statement.p[at] ^= 1;
     note_code(part, " is read", e, SV_OK);
     if (!e)
-        e = check_pair(&proof, &other, NULL, &detail);
+        e = check_pair(&proof, &other, NULL, NULL, &detail);
     note_code(part, " with the old digest", e, SV_STATEMENT);
     name_digest(&other.digest.digest, &proof);
-    note_code(part, " with the new digest", check_pair(&proof, &other, NULL, &detail), SV_PROOF);
+    note_code(part, " with the new digest", check_pair(&proof, &other, NULL, NULL, &detail), SV_PROOF);
 }
 
 static unsigned blinders_in(const SessionProof *made)
@@ -2555,8 +2708,27 @@ static void record_checks(const char *base)
     tree_close(&tree);
 }
 
-/* Until U5 `verify --record` gives SESSION_RECORD for each statement with no link.
-   So the test calls step 5 itself. */
+/* As closed_entry of refuse.c. Each mode is open to root, and then the row of NAME fails
+   for a cause that is not in `verify`. */
+static void note_closed(const char *name, int root, const char *path, int way)
+{
+    char text[96];
+    int closed = faccessat(root, path, way, AT_EACCESS) && errno == EACCES;
+    snprintf(text, sizeof(text), "%s is %s", name,
+             closed ? "closed to this user" : "open, do not run as root");
+    note(text, closed);
+}
+
+/* The caller of check_links closes DIR. */
+static SvCode links_code(const SvStatement *s, const char *record)
+{
+    int dir = -1;
+    SvCode e = check_links(s, record, &dir);
+    NEED(dir < 0 || !close(dir));
+    return e;
+}
+
+/* A DIR that does not open is a fault of step 5, also with no link. */
 static void record_dir_checks(const char *base)
 {
     static SvStatement plain;
@@ -2565,14 +2737,542 @@ static void record_dir_checks(const char *base)
     plain.plan.graph = cold.graph;
     new_state(base, &tree);
     dir = state_path("records");
-    note_code("V2", " no link and an absent DIR", check_links(&plain, dir), SV_RECORD);
+    note_code("V2", " no link and an absent DIR", links_code(&plain, dir), SV_RECORD);
     put_bytes(tree.state, "records", "", 0);
-    note_code("V2", " no link and a file as DIR", check_links(&plain, dir), SV_RECORD);
+    note_code("V2", " no link and a file as DIR", links_code(&plain, dir), SV_RECORD);
     NEED(!unlinkat(tree.state, "records", 0) && !mkdirat(tree.state, "records", 0));
-    note_code("V2", " no link and a DIR with mode 0000", check_links(&plain, dir), SV_RECORD);
+    note_closed("V2 a DIR with mode 0000", tree.state, "records", R_OK);
+    note_code("V2", " no link and a DIR with mode 0000", links_code(&plain, dir), SV_RECORD);
     NEED(!fchmodat(tree.state, "records", 0700, 0));
-    note_code("V2", " no link and a DIR that opens", check_links(&plain, dir), SV_OK);
+    note_code("V2", " no link and a DIR that opens", links_code(&plain, dir), SV_OK);
     tree_close(&tree);
+}
+
+enum { A_SIZE = 662, B_SIZE = 806, D_SIZE = 1184, RULE_BYTES = 137, PROOF_HEAD = 48 };
+/* The offsets in a record. */
+enum { USE_RUN = 8, USE_SESSION = 40, USE_DECISIONS = 72, USE_TAGS = 104 };
+
+/* A statement, the record that it must get, and the records of its makers. */
+typedef struct {
+    unsigned char statement[D_SIZE], record[SV_RECORD_BYTES], maker[2][SV_RECORD_BYTES];
+    size_t n;
+    unsigned makers, links;
+} VerifySample;
+
+static VerifySample sample_a, sample_b, sample_d;
+static const VerifySample *verify_sample; /* the one of the row */
+static int records_dir = -1;              /* DIR */
+static int names_before;                  /* the names in DIR before the call */
+static unsigned char rival_bytes[SV_RECORD_BYTES];
+
+static void read_base(const char *path, unsigned char *out, size_t n)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    NEED(fd >= 0 && read(fd, out, n) == (ssize_t)n && !close(fd));
+}
+
+static unsigned char *add_same(unsigned char *p, unsigned char value, size_t n)
+{
+    memset(p, value, n);
+    return p + n;
+}
+
+static void hex_at(const unsigned char *p, Digest *out)
+{
+    ZkDigest d;
+    memcpy(d.bytes, p, sizeof(d.bytes));
+    air_hex(d, out);
+}
+
+static void seal_record(unsigned char *record)
+{
+    ZkDigest h = zk_raw_hash(record, (ZkLength){SV_RECORD_BYTES - 32});
+    memcpy(record + SV_RECORD_BYTES - 32, h.bytes, sizeof(h.bytes));
+}
+
+static void start_record(unsigned char *record, unsigned char run, const ZkDigest *session)
+{
+    memset(record, 0, SV_RECORD_BYTES);
+    memcpy(record, "KILNUSE1", 8);
+    memset(record + USE_RUN, run, 32);
+    memcpy(record + USE_SESSION, session->bytes, 32);
+}
+
+/* Statement D, made from B as in base_d of refuse.c. Its rules are P, P again, Q and
+   R. The representatives are the slots 0, 2 and 3, all with a hit. So the number of a
+   tag is not its slot. */
+static void make_statement_d(const unsigned char *b, const ZkDigest *of_a, unsigned char *out)
+{
+    static const unsigned decision[8] = {1, 0, 1, 1, 0, 0, 0, 0};
+    static const unsigned link[3][2] = {{0, 0x11}, {2, 0x11}, {3, 0x44}};
+    unsigned char *p = add_bytes(out, b, 12);
+    unsigned i;
+    p = add_same(p, 0x55, 32);
+    p = add_word(p, 784);
+    p = add_bytes(p, b + 48, 16);
+    p = add_word(p, 4);
+    p = add_bytes(p, b + 68, 4);
+    p = add_word(p, 4);
+    p = add_bytes(p, b + 76, 4);
+    p = add_bytes(p, b + 80, RULE_BYTES);
+    p = add_bytes(p, b + 80, RULE_BYTES);
+    p = add_bytes(p, b + 217, RULE_BYTES);
+    p = add_bytes(p, b + 217, RULE_BYTES);
+    p[106 - RULE_BYTES] = p[121 - RULE_BYTES] = p[136 - RULE_BYTES] = 'c';
+    p = add_bytes(p, b + 354, 12);
+    for (i = 0; i < 8; ++i) {
+        p = add_word(p, decision[i]);
+        p = add_word(p, 0);
+    }
+    p = add_bytes(p, b + 430, 128);
+    p = add_word(p, 3);
+    p = add_bytes(p, b + 562, 64);
+    p = add_same(p, 0x33, 32);
+    p = add_word(p, 3);
+    for (i = 0; i < 3; ++i) {
+        p = add_word(p, link[i][0]);
+        p = add_same(p, (unsigned char)link[i][1], 32);
+        p = add_bytes(p, of_a->bytes, 32);
+        p = add_word(p, link[i][0]);
+    }
+    p = add_bytes(p, b + 774, 32);
+    NEED(p - out == D_SIZE);
+}
+
+/* The first maker of D is the record of A with its slot 1 moved to slot 2. The second
+   one has only slot 3. The record of D is by hand, from the table of the contract. */
+static void make_records_d(const unsigned char *a, const ZkDigest *of_a, const ZkDigest *of_d)
+{
+    unsigned char *one = sample_d.maker[0], *two = sample_d.maker[1], *own = sample_d.record;
+    memcpy(one, a, SV_RECORD_BYTES);
+    one[USE_DECISIONS + 4] = 0;
+    one[USE_DECISIONS + 8] = 2;
+    memcpy(one + USE_TAGS + 64, a + USE_TAGS + 32, 32);
+    memset(one + USE_TAGS + 32, 0, 32);
+    seal_record(one);
+
+    start_record(two, 0x44, of_a);
+    two[USE_DECISIONS + 12] = 2;
+    memset(two + USE_TAGS + 96, 0x33, 32);
+    seal_record(two);
+
+    start_record(own, 0x55, of_d);
+    own[USE_DECISIONS] = own[USE_DECISIONS + 8] = own[USE_DECISIONS + 12] = 1;
+    memcpy(own + USE_TAGS, a + USE_TAGS, 32);
+    memcpy(own + USE_TAGS + 64, a + USE_TAGS + 32, 32);
+    memset(own + USE_TAGS + 96, 0x33, 32);
+    seal_record(own);
+}
+
+static void make_samples(void)
+{
+    ZkDigest of_a, of_d;
+    read_base("test/s12/A.bin", sample_a.statement, A_SIZE);
+    read_base("test/s12/A.record.bin", sample_a.record, SV_RECORD_BYTES);
+    read_base("test/s12/B.bin", sample_b.statement, B_SIZE);
+    read_base("test/s12/B.record.bin", sample_b.record, SV_RECORD_BYTES);
+    memcpy(sample_b.maker[0], sample_a.record, SV_RECORD_BYTES);
+    of_a = zk_raw_hash(sample_a.statement, (ZkLength){A_SIZE});
+    NEED(!memcmp(sample_a.record + USE_SESSION, of_a.bytes, 32));
+    make_statement_d(sample_b.statement, &of_a, sample_d.statement);
+    of_d = zk_raw_hash(sample_d.statement, (ZkLength){D_SIZE});
+    make_records_d(sample_a.record, &of_a, &of_d);
+    sample_a.n = A_SIZE;
+    sample_b.n = B_SIZE;
+    sample_d.n = D_SIZE;
+    sample_b.makers = 1;
+    sample_d.makers = 2;
+    sample_b.links = 2;
+    sample_d.links = 3;
+}
+
+/* The mode is that of a record from `verify`, also with a different umask. */
+static void put_record(const char *name, const unsigned char *record)
+{
+    put_bytes(records_dir, name, record, SV_RECORD_BYTES);
+    NEED(!fchmodat(records_dir, name, 0600, 0));
+}
+
+static void put_rival(void)
+{
+    Digest name;
+    hex_at(verify_sample->record + USE_RUN, &name);
+    if (verify_run->rival == RIVAL_DIR) {
+        NEED(!mkdirat(records_dir, name.hex, 0700));
+        return;
+    }
+    memcpy(rival_bytes, verify_sample->record, SV_RECORD_BYTES);
+    rival_bytes[USE_SESSION] ^= 1;
+    if (verify_run->rival == RIVAL_RECORD)
+        seal_record(rival_bytes);
+    put_record(name.hex, rival_bytes);
+}
+
+/* This is step 7. No name is new in DIR before it. The rival comes here, so it is
+   between steps 6 and 8. */
+static AirError verify_proof(const AirSessionDigest *digest, const unsigned char *data, size_t n)
+{
+    ZkDigest want = zk_raw_hash(verify_sample->statement, (ZkLength){verify_sample->n});
+    see_call(ON_PROOF);
+    strays += names_in(records_dir, ".") != names_before;
+    if (verify_run->rival) {
+        put_rival();
+        ++struck;
+    }
+    strike(ON_PROOF);
+    if (verify_run->limited)
+        limit_files(&full_size);
+    if (verify_run->refused)
+        return AIR_FORMAT;
+    return n == sizeof(fake_proof) && !memcmp(data, fake_proof, n) &&
+           same_digest(&digest->digest, &want) ? AIR_OK : AIR_FINAL;
+}
+
+/* How a run of `verify` ends. V_NONE is no run. */
+typedef enum {
+    V_NONE, V_FIRST, V_UNCHECKED, V_REPLAY, V_RECORD, V_PROOF, V_INT, V_TERM
+} VerifyEnd;
+
+/* What has the name of the run in DIR after the call. */
+typedef enum { AFTER_ABSENT, AFTER_OWN, AFTER_RIVAL } RecordAfter;
+
+/* NEXT is the name of a second run in the same DIR with no event. */
+typedef struct {
+    const char *name;
+    const VerifySample *sample;
+    VerifyEvent event;
+    VerifyEnd end;
+    RecordAfter after;
+    const char *next;
+    VerifyEnd next_end;
+    int child;
+    int plain;       /* no --record */
+    mode_t mask;     /* 0 is 022 */
+    mode_t dir_mode; /* 0 is 0700 */
+} VerifyRow;
+
+static const VerifyRow verify_row[] = {
+    {"V3 A gets its record", &sample_a, {0}, V_FIRST, AFTER_OWN,
+     "V3 c the same run again", V_REPLAY},
+    {"V3 b B gets its record", &sample_b, {0}, V_FIRST, AFTER_OWN},
+    {"V3 d the umask 0777", &sample_a, {0}, V_FIRST, AFTER_OWN, NULL, V_NONE, 0, 0, 0777},
+    {"V3 e the tags of D are by slot", &sample_d, {0}, V_FIRST, AFTER_OWN},
+    {"V4 a refused proof", &sample_a, {0, 0, 0, RIVAL_NONE, 1}, V_PROOF, AFTER_ABSENT,
+     "V4 a good proof after it", V_FIRST},
+    {"V4 b no --record", &sample_a, {0}, V_UNCHECKED, AFTER_ABSENT, NULL, V_NONE, 0, 1},
+    {"V5 a rival record", &sample_a, {0, 0, 0, RIVAL_RECORD}, V_REPLAY, AFTER_RIVAL},
+    {"V5 b a rival directory", &sample_a, {0, 0, 0, RIVAL_DIR}, V_REPLAY, AFTER_RIVAL},
+    {"V5 b a rival damaged file", &sample_a, {0, 0, 0, RIVAL_DAMAGED}, V_REPLAY, AFTER_RIVAL},
+    {"V6 a DIR with mode 0500", &sample_a, {0}, V_RECORD, AFTER_ABSENT,
+     NULL, V_NONE, 0, 0, 0, 0500},
+    {"V6 b the file size limit", &sample_a, {0, 0, 0, RIVAL_NONE, 0, 1}, V_RECORD, AFTER_ABSENT,
+     NULL, V_NONE, 1},
+    {"V6 c a fault in the flush of the record", &sample_a, {0, 0, ON_SYNC}, V_RECORD, AFTER_ABSENT},
+    {"V6 d a fault in linkat", &sample_a, {0, 0, ON_LINK}, V_RECORD, AFTER_ABSENT},
+    {"V6 e a fault in unlinkat", &sample_a, {0, 0, ON_UNLINK}, V_RECORD, AFTER_OWN,
+     "V6 e the same run again", V_REPLAY},
+    {"V6 f a rival and a fault in unlinkat", &sample_a, {0, 0, ON_UNLINK, RIVAL_RECORD},
+     V_RECORD, AFTER_RIVAL},
+    {"V6 g a fault in the flush of DIR", &sample_a, {0, 0, ON_DIR_SYNC}, V_RECORD, AFTER_OWN},
+    {"V7 a SIGINT in step 7", &sample_a, {ON_PROOF, SIGINT}, V_INT, AFTER_ABSENT,
+     "V7 a the same run again", V_FIRST, 1},
+    {"V7 b SIGINT in the flush of the record", &sample_a, {ON_SYNC, SIGINT}, V_INT, AFTER_ABSENT,
+     "V7 b the same run again", V_FIRST, 1},
+    {"V7 c SIGINT after the link", &sample_a, {ON_LINK, SIGINT}, V_INT, AFTER_OWN,
+     "V7 c the same run again", V_REPLAY, 1},
+    {"V7 d SIGINT in the flush of DIR", &sample_a, {ON_DIR_SYNC, SIGINT}, V_INT, AFTER_OWN,
+     "V7 d the same run again", V_REPLAY, 1},
+    {"V7 e SIGINT in the flush of stdout", &sample_a, {ON_FLUSH, SIGINT}, V_FIRST, AFTER_OWN,
+     NULL, V_NONE, 1},
+    {"V7 f SIGINT and a refused proof", &sample_a, {ON_PROOF, SIGINT, 0, RIVAL_NONE, 1}, V_INT,
+     AFTER_ABSENT, NULL, V_NONE, 1},
+    {"V7 g SIGINT with no --record", &sample_a, {ON_PROOF, SIGINT}, V_INT, AFTER_ABSENT,
+     NULL, V_NONE, 1, 1},
+    {"V7 h SIGTERM in the flush of the record", &sample_a, {ON_SYNC, SIGTERM}, V_TERM, AFTER_OWN,
+     "V7 h the same run again", V_REPLAY, 1},
+    {"V7 i SIGINT at the start of reply_begin", &sample_a, {ON_MASK, SIGINT}, V_INT, AFTER_OWN,
+     "V7 i the same run again", V_REPLAY, 1}
+};
+
+/* The exit and the full output. A child that a signal ends has the exit -SIGNAL. */
+static int wanted_end(const VerifySample *s, VerifyEnd end, char *text, size_t cap)
+{
+    const char *quote = end == V_PROOF ? "\"" : "";
+    Digest run, session;
+    text[0] = 0;
+    if (end == V_INT || end == V_TERM)
+        return end == V_INT ? 130 : -SIGTERM;
+    if (end == V_FIRST || end == V_UNCHECKED) {
+        hex_at(s->record + USE_RUN, &run);
+        hex_at(s->record + USE_SESSION, &session);
+        snprintf(text, cap, "{\"schema\":\"kiln-verify-v1\",\"result\":\"Accepted\",\"run\":\"%s\","
+                 "\"session\":\"%s\",\"record\":\"%s\",\"links\":%u}\n", run.hex, session.hex,
+                 end == V_FIRST ? "FirstUse" : "Unchecked", s->links);
+        return 0;
+    }
+    snprintf(text, cap, "{\"schema\":\"kiln-verify-v1\",\"result\":\"Refused\",\"code\":\"%s\","
+             "\"detail\":%s%s%s}\n", end == V_REPLAY ? "SESSION_REPLAY" :
+             end == V_RECORD ? "SESSION_RECORD" : "SESSION_PROOF", quote,
+             end == V_PROOF ? air_error(AIR_FORMAT) : "null", quote);
+    return 1;
+}
+
+/* The two files of S. */
+static void put_run(const BuildTree *tree, const VerifySample *s)
+{
+    unsigned char file[PROOF_HEAD + sizeof(fake_proof)];
+    unsigned char *p = add_bytes(file, "KILNPRF1", 8);
+    p = add_word(p, 1);
+    p = add_bytes(p, s->record + USE_SESSION, 32);
+    p = add_word(p, sizeof(fake_proof));
+    add_bytes(p, fake_proof, sizeof(fake_proof));
+    put_bytes(tree->state, "proof", file, sizeof(file));
+    put_bytes(tree->state, "statement", s->statement, s->n);
+    verify_sample = s;
+}
+
+/* A new home with the two files of S, and DIR with the records of its makers. */
+static void start_verify(const char *base, const VerifySample *s, BuildTree *tree)
+{
+    Digest name;
+    unsigned i;
+    new_state(base, tree);
+    put_run(tree, s);
+    NEED(!mkdirat(tree->state, "records", 0700));
+    records_dir = openat(tree->state, "records", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    NEED(records_dir >= 0 && !fstat(records_dir, &record_dir));
+    for (i = 0; i < s->makers; ++i) {
+        hex_at(s->maker[i] + USE_RUN, &name);
+        put_record(name.hex, s->maker[i]);
+    }
+    temporary[0] = stayed[0] = 0;
+}
+
+static void end_verify(BuildTree *tree)
+{
+    NEED(!close(records_dir));
+    records_dir = -1;
+    tree_close(tree);
+}
+
+/* Both counts include the descriptor used to read the directory. A leak can
+   have a higher number than a descriptor that the verifier closed. */
+static int open_descriptors(void)
+{
+    int n = names_in(AT_FDCWD, "/dev/fd");
+    NEED(n > 0);
+    return n;
+}
+
+/* The output goes into the file `stdout` of the state directory. */
+static int call_verify(const BuildTree *tree, const VerifyRow *row, const VerifyEvent *event)
+{
+    char proof[sizeof(workspace) + 112], statement[sizeof(workspace) + 112];
+    mode_t mask;
+    int status, out, fd;
+    strcpy(proof, state_path("proof"));
+    strcpy(statement, state_path("statement"));
+    memset(calls_seen, 0, sizeof(calls_seen));
+    struck = strays = 0;
+    syncs = prints = flushes = 0;
+    points_seen = points_open = 0;
+    names_before = names_in(records_dir, ".");
+    NEED(!fflush(stdout));
+    out = dup(STDOUT_FILENO);
+    fd = openat(tree->state, "stdout", O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    NEED(out >= 0 && fd >= 0 && dup2(fd, STDOUT_FILENO) == STDOUT_FILENO && !close(fd));
+    verify_run = event;
+    mask = umask(row->mask ? row->mask : 022);
+    fd = open_descriptors();
+    status = air_verify_files(proof, statement, row->plain ? NULL : state_path("records"));
+    files_left = open_descriptors() - fd;
+    umask(mask);
+    verify_run = NULL;
+    NEED(!fflush(stdout) && dup2(out, STDOUT_FILENO) == STDOUT_FILENO && !close(out));
+    return status;
+}
+
+/* SIGINT stays blocked after the reply, until the process ends. This process goes on,
+   so it gives the old mask back. */
+static int verify_here(const BuildTree *tree, const VerifyRow *row, const VerifyEvent *event)
+{
+    sigset_t old;
+    int status;
+    NEED(!sigprocmask(SIG_BLOCK, NULL, &old));
+    status = call_verify(tree, row, event);
+    NEED(!sigprocmask(SIG_SETMASK, &old, NULL));
+    return status;
+}
+
+/* Step 7 ran PROOFS times, each event did happen, no call was for a wrong file, and each
+   descriptor is closed. */
+static int marks_hold(const VerifyEvent *event, unsigned proofs)
+{
+    unsigned events = !!event->sig + !!event->fault_at + !!event->rival + !!event->limited;
+    unsigned i, ran = 0;
+    for (i = 0; calls_seen[i]; ++i)
+        ran += calls_seen[i] == ON_PROOF;
+    if (ran != proofs)
+        printf("  marks: step 7 ran %u times, not %u\n", ran, proofs);
+    if (struck != events)
+        printf("  marks: %u events, not %u\n", struck, events);
+    if (strays)
+        printf("  marks: %u calls with a wrong file, digest or DIR\n", strays);
+    if (files_left)
+        printf("  marks: the open descriptor count changed by %d\n", files_left);
+    return ran == proofs && struck == events && !strays && !files_left;
+}
+
+/* The signals have their default actions here. So one that is not held ends only the
+   child. The mask stays, because a signal that waits must not end the child before
+   _exit. The exit 99 is a wrong mark. */
+static int verify_child(const BuildTree *tree, const VerifyRow *row)
+{
+    pid_t child;
+    int status;
+    NEED(!fflush(stdout));
+    child = fork();
+    NEED(child >= 0);
+    if (!child) {
+        NEED(signal(SIGINT, SIG_DFL) != SIG_ERR && signal(SIGTERM, SIG_DFL) != SIG_ERR &&
+             signal(SIGXFSZ, SIG_DFL) != SIG_ERR);
+        status = call_verify(tree, row, &row->event);
+        status = marks_hold(&row->event, 1) ? status : 99;
+        fflush(stdout);
+        _exit(status);
+    }
+    return child_end(child);
+}
+
+/* DIR has the makers, the name of the run as AFTER says, and the temporary file only
+   after a fault in unlinkat. A temporary file that STAYED has no change. */
+static int dir_is(const VerifyRow *row, RecordAfter after)
+{
+    const VerifySample *s = row->sample;
+    int left = row->event.fault_at == ON_UNLINK, found = names_in(records_dir, ".");
+    int want = (int)s->makers + (after != AFTER_ABSENT) + left + !!stayed[0];
+    int ok = found == want &&
+             (!left || file_is(records_dir, temporary, s->record, SV_RECORD_BYTES)) &&
+             (!stayed[0] || file_is(records_dir, stayed, sample_a.record, SV_RECORD_BYTES));
+    Digest name;
+    unsigned i;
+    for (i = 0; i < s->makers; ++i) {
+        hex_at(s->maker[i] + USE_RUN, &name);
+        ok = ok && file_is(records_dir, name.hex, s->maker[i], SV_RECORD_BYTES);
+    }
+    hex_at(s->record + USE_RUN, &name);
+    if (after == AFTER_OWN)
+        ok = ok && file_is(records_dir, name.hex, s->record, SV_RECORD_BYTES);
+    if (after == AFTER_RIVAL)
+        ok = ok && (row->event.rival == RIVAL_DIR ?
+                    kind_mode(records_dir, name.hex, S_IFDIR | 0700) :
+                    file_is(records_dir, name.hex, rival_bytes, SV_RECORD_BYTES));
+    if (!ok)
+        printf("  DIR: %d names, not %d, or a wrong file\n", found, want);
+    return ok;
+}
+
+static int verify_output(int state, char *text, size_t cap, const char *want)
+{
+    size_t n = read_stdout(state, text, cap);
+    return n < cap && n == strlen(want) && !memcmp(text, want, n);
+}
+
+/* Exercise the checks with a higher descriptor still open and with extra bytes. */
+static void verify_controls(const char *base)
+{
+    BuildTree tree;
+    char text[16];
+    int before = open_descriptors();
+    int low = dup(STDOUT_FILENO), high = dup(STDOUT_FILENO);
+    NEED(low >= 0 && high > low && !close(low));
+    note("V8 a higher descriptor left open", open_descriptors() == before + 1);
+    NEED(!close(high));
+    new_state(base, &tree);
+    put_bytes(tree.state, "stdout", "", 1);
+    note("V8 a zero byte is not silence", !verify_output(tree.state, text, sizeof(text), ""));
+    put_bytes(tree.state, "stdout", "ok\n\0x", 5);
+    note("V8 bytes after a reply", !verify_output(tree.state, text, sizeof(text), "ok\n"));
+    tree_close(&tree);
+}
+
+/* The lines about the marks and DIR come before the line of the check. */
+static void verify_once(const BuildTree *tree, const VerifyRow *row, int again)
+{
+    static const VerifyEvent calm;
+    const VerifyEvent *event = again ? &calm : &row->event;
+    VerifyEnd end = again ? row->next_end : row->end;
+    RecordAfter after = again && end == V_FIRST ? AFTER_OWN : row->after;
+    char text[512], want[512];
+    int got, ok = 1, status = wanted_end(row->sample, end, want, sizeof(want));
+    if (row->child && !again) {
+        got = verify_child(tree, row);
+    } else {
+        got = verify_here(tree, row, event);
+        ok = marks_hold(event, !again || end != V_REPLAY);
+    }
+    ok = dir_is(row, after) && ok;
+    ok = verify_output(tree->state, text, sizeof(text), want) && ok;
+    note_end(again ? row->next : row->name, ok && got == status, got, text);
+}
+
+/* The state of V6 e: the temporary file stays, and it is a second name of the record of A.
+   The next run has the same PID, so its first temporary name is taken. It must use a
+   different one, because a write through the old name changes the record of A. A is the
+   maker of B, so dir_is looks at that record too. */
+static void taken_name_checks(const char *base)
+{
+    static const VerifyRow fault = {"V6 i a fault in unlinkat", &sample_a, {0, 0, ON_UNLINK},
+                                    V_RECORD, AFTER_OWN};
+    static const VerifyRow next = {"V6 i B gets its record when the temporary name is taken",
+                                   &sample_b, {0}, V_FIRST, AFTER_OWN};
+    BuildTree tree;
+    start_verify(base, fault.sample, &tree);
+    verify_once(&tree, &fault, 0);
+    strcpy(stayed, temporary);
+    put_run(&tree, next.sample);
+    verify_once(&tree, &next, 0);
+    end_verify(&tree);
+}
+
+static void order_checks(const char *base)
+{
+    const VerifyRow *row = &verify_row[0];
+    BuildTree tree;
+    int ok;
+    start_verify(base, row->sample, &tree);
+    verify_here(&tree, row, &row->event);
+    ok = !strcmp(calls_seen, "VFLUDP");
+    note("V6 h the order of the calls", ok);
+    if (!ok)
+        printf("  calls %s, not VFLUDP\n", calls_seen);
+    ok = points_seen == (AT_RECORD_SYNC | AT_LINK | AT_UNLINK | AT_DIR_SYNC) && !points_open;
+    note("V6 h each signal waits in the four calls", ok);
+    if (!ok)
+        printf("  points %u seen, %u open\n", points_seen, points_open);
+    end_verify(&tree);
+}
+
+static void verify_checks(const char *base)
+{
+    unsigned i;
+    make_samples();
+    for (i = 0; i < sizeof(verify_row)/sizeof(verify_row[0]); ++i) {
+        const VerifyRow *row = &verify_row[i];
+        BuildTree tree;
+        start_verify(base, row->sample, &tree);
+        NEED(!fchmod(records_dir, row->dir_mode ? row->dir_mode : 0700));
+        if (row->dir_mode)
+            note_closed(row->name, records_dir, ".", W_OK);
+        verify_once(&tree, row, 0);
+        NEED(!fchmod(records_dir, 0700));
+        if (row->next)
+            verify_once(&tree, row, 1);
+        end_verify(&tree);
+    }
+    taken_name_checks(base);
+    order_checks(base);
+    verify_controls(base);
 }
 
 static void hidden_secrets(void)
@@ -2607,14 +3307,14 @@ static void proof_checks(void)
     code = read_statement(&proven.statement, &reread, &detail);
     note_code("P2", " the statement is read", code, SV_OK);
     if (!code)
-        code = check_pair(&proof, &reread, NULL, &detail);
+        code = check_pair(&proof, &reread, NULL, NULL, &detail);
     note_code("P2", " verify accepts the pair", code, SV_OK);
     shape_checks("P3");
     changed_statement("P4 the run identifier", RUN_AT);
     changed_statement("P4 a tag", PLAN_AT + 4 + n + 4);
     changed_statement("P4 the main root", proven.statement.n - ROOT_FIELD);
     proven.proof.data[proven.proof.n/2] ^= 1;
-    note_code("P5", " a changed bit in the proof", check_pair(&proof, &reread, NULL, &detail),
+    note_code("P5", " a changed bit in the proof", check_pair(&proof, &reread, NULL, NULL, &detail),
               SV_PROOF);
     proven.proof.data[proven.proof.n/2] ^= 1;
     hidden_secrets();
@@ -2722,6 +3422,7 @@ int main(int argc, char **argv)
     entry_place_checks(argv[1]);
     record_checks(argv[1]);
     record_dir_checks(argv[1]);
+    verify_checks(argv[1]);
     reason_checks();
     end_checks(argv[1]);
     occupied_checks(argv[1]);

@@ -10,6 +10,8 @@
 
 enum { LIMIT_MS = 20000, S9_AT = 48, S9_SIZE = 510, SYMBOLS = 3, GROUPS = 5 };
 enum { D_S9_SIZE = 784, RULE_SIZE = 137 };
+/* The name of a record, ".target" and the end of the text. */
+enum { TARGET_SIZE = 64 + 7 + 1 };
 
 typedef struct {
     const char *title;
@@ -168,7 +170,7 @@ static int last_row(unsigned i)
 static int complete(void)
 {
     static const char letters[] = "FSPOLU";
-    static const unsigned counts[] = {8, 22, 15, 22, 17, 15};
+    static const unsigned counts[] = {8, 22, 15, 22, 17, 17};
     unsigned i, k, n, total = 0, rows = OPEN_ROWS;
     for (i = 0; i < CASE_ROWS; ++i)
         rows += first_row(i) ? 1 : 0;
@@ -244,11 +246,18 @@ static int closed_file(int dir, const char *name, const Blob *bytes)
     return file_make(dir, name, bytes, 0) && closed_entry(dir, name);
 }
 
+/* The text of a symbolic link that `place` makes. */
+static void target_of(char out[TARGET_SIZE], const char *name)
+{
+    snprintf(out, TARGET_SIZE, "%s.target", name);
+}
+
+/* DIR has the path WHERE. */
 static int place(int dir, const char *where, const char *name, const Blob *bytes, FileKind kind)
 {
-    char target[64], path[S12_PATH];
+    char target[TARGET_SIZE], path[S12_PATH];
     int ok = 0;
-    snprintf(target, sizeof(target), "%s.target", name);
+    target_of(target, name);
     switch (kind) {
     case AS_FILE:
         return file_make(dir, name, bytes, 0600);
@@ -268,12 +277,22 @@ static int place(int dir, const char *where, const char *name, const Blob *bytes
     case AS_LINK_DIR:
         ok = !mkdirat(dir, target, 0700) && !symlinkat(target, dir, name);
         break;
+    case AS_LINK_ABSENT:
+        ok = !symlinkat(target, dir, name);
+        break;
     }
     return ok ? 1 : setup_fault("cannot place", name);
 }
 
-/* What a symbolic link in DIR has as its text. */
+/* What a symbolic link in DIR has as its text, and a DIR that is one. */
 static const char record_target[] = "../record.target";
+static const char dir_target[] = "record.target";
+
+/* The name of the directory with the records. */
+static const char *records_in(const StateDef *s)
+{
+    return s && s->form == DIR_BY_LINK ? dir_target : "record";
+}
 
 /* DIR is open as AT. */
 static int place_record(int dir, int at, DirForm form, const char *name, const Blob *bytes, unsigned mode)
@@ -284,7 +303,7 @@ static int place_record(int dir, int at, DirForm form, const char *name, const B
     return mode ? file_make(at, name, bytes, mode) : closed_file(at, name, bytes);
 }
 
-static int place_state(int dir, const Case *c, Bench *b)
+static int place_state(int dir, const char *record, const Case *c, Bench *b)
 {
     const StateDef *s = state_of(c->state);
     int at, ok = 1;
@@ -296,8 +315,10 @@ static int place_state(int dir, const Case *c, Bench *b)
         return 1;
     if (s->form == DIR_AS_FILE)
         return file_make(dir, "record", &b->none, 0600);
-    if (mkdirat(dir, "record", 0700))
+    if (mkdirat(dir, records_in(s), 0700))
         return setup_fault("cannot make", "record");
+    if (s->form == DIR_BY_LINK && symlinkat(dir_target, dir, "record"))
+        return setup_fault("cannot link", "record");
     at = openat(dir, "record", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (at < 0)
         return setup_fault("cannot open", "record");
@@ -311,7 +332,8 @@ static int place_state(int dir, const Case *c, Bench *b)
         b->expect[i].bytes = &b->record[i];
         b->expect[i].mode = f->mode;
         ok = from && edit_apply(from, f->edit, &known, &b->record[i])
-            && place_record(dir, at, s->form, b->name[i], &b->record[i], f->mode);
+            && (f->kind == AS_FILE ? place_record(dir, at, s->form, b->name[i], &b->record[i], f->mode)
+                                   : place(at, record, b->name[i], &b->record[i], f->kind));
     }
     close(at);
     if (ok && s->form == DIR_CLOSED)
@@ -355,18 +377,74 @@ static int closed_same(const char *record, const Bench *b, char *why, size_t siz
     return dir_same(record, b->expect, b->state->count, why, size);
 }
 
+/* NAME is a symbolic link with the text WANT. */
+static int link_is(int dir, const char *name, const char *want)
+{
+    char to[TARGET_SIZE];
+    ssize_t n = readlinkat(dir, name, to, sizeof(to));
+    return n >= 0 && (size_t)n == strlen(want) && !memcmp(to, want, (size_t)n);
+}
+
 /* Test the link, then put its target in its place and compare DIR as usual. */
 static int linked_same(const char *record, const Bench *b, char *why, size_t size)
 {
-    char name[S12_PATH], target[S12_PATH], to[sizeof(record_target)];
+    char name[S12_PATH], target[S12_PATH];
     if (!path_join(name, sizeof(name), record, b->name[0])
         || !path_join(target, sizeof(target), record, record_target)
-        || readlink(name, to, sizeof(to)) != sizeof(record_target) - 1
-        || memcmp(to, record_target, sizeof(record_target) - 1) || rename(target, name)) {
+        || !link_is(AT_FDCWD, name, record_target) || rename(target, name)) {
         snprintf(why, size, "the symbolic link or its target is not there");
         return 0;
     }
     return dir_same(record, b->expect, b->state->count, why, size);
+}
+
+/* DIR must stay a symbolic link. Its target is compared as usual. */
+static int by_link_same(const char *record, const Bench *b, char *why, size_t size)
+{
+    if (!link_is(AT_FDCWD, record, dir_target)) {
+        snprintf(why, size, "it is not the symbolic link");
+        return 0;
+    }
+    return dir_same(record, b->expect, b->state->count, why, size);
+}
+
+static int is_kind(int dir, const char *name, const StateFile *f)
+{
+    char target[TARGET_SIZE];
+    struct stat st;
+    if (fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW))
+        return 0;
+    target_of(target, name);
+    switch (f->kind) {
+    case AS_DIR:
+        return S_ISDIR(st.st_mode) && (unsigned)(st.st_mode & 07777) == f->mode;
+    case AS_FIFO:
+        return S_ISFIFO(st.st_mode) && (unsigned)(st.st_mode & 07777) == f->mode;
+    case AS_LINK_ABSENT:
+        return link_is(dir, name, target);
+    case AS_FILE:
+    case AS_ABSENT:
+    case AS_CLOSED:
+    case AS_LINK:
+    case AS_LINK_DIR:
+        break;
+    }
+    return 0;
+}
+
+/* Test the kind of the one name and remove it. Then DIR must be empty. A
+   directory with a file in it cannot be removed. */
+static int kind_same(const char *record, const Bench *b, char *why, size_t size)
+{
+    int dir = open(record, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int ok = dir >= 0 && is_kind(dir, b->name[0], b->state->file) && entry_remove(dir, b->name[0]);
+    if (dir >= 0)
+        close(dir);
+    if (!ok) {
+        snprintf(why, size, "the name of the record is not what the test made");
+        return 0;
+    }
+    return dir_same(record, b->expect, 0, why, size);
 }
 
 static int form_same(const char *record, const Bench *b, char *why, size_t size)
@@ -374,7 +452,8 @@ static int form_same(const char *record, const Bench *b, char *why, size_t size)
     DirFile file = {NULL, NULL, 0600};
     switch (b->state->form) {
     case DIR_OPEN:
-        return dir_same(record, b->expect, b->state->count, why, size);
+        return b->state->file[0].kind == AS_FILE
+            ? dir_same(record, b->expect, b->state->count, why, size) : kind_same(record, b, why, size);
     case DIR_CLOSED:
         return closed_same(record, b, why, size);
     case DIR_AS_FILE:
@@ -383,6 +462,8 @@ static int form_same(const char *record, const Bench *b, char *why, size_t size)
         return dir_file_same(AT_FDCWD, &file, why, size);
     case DIR_LINKED:
         return linked_same(record, b, why, size);
+    case DIR_BY_LINK:
+        return by_link_same(record, b, why, size);
     }
     return 0;
 }
@@ -440,7 +521,7 @@ static void clean(int home, int dir, const char *where, const char *label, const
         "record", "record.target", "statement", "statement.target", "proof", "proof.target"
     };
     unsigned i;
-    int at = openat(dir, "record", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int at = openat(dir, records_in(b->state), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     for (i = 0; at >= 0 && i < 2; ++i)
         if (b->expect[i].name)
             entry_remove(at, b->expect[i].name);
@@ -470,7 +551,7 @@ static int run_part(int home, const Case *c)
     }
     dir = openat(home, label, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     ready = dir >= 0 && make_bytes(c, &b) && place(dir, where, "statement", &b.x, c->statement)
-        && place(dir, where, "proof", &b.proof, c->proof) && place_state(dir, c, &b)
+        && place(dir, where, "proof", &b.proof, c->proof) && place_state(dir, record, c, &b)
         && launch(dir, where, c, label, &r);
     if (ready)
         ok = judge(label, record, &b, &r);

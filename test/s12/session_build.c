@@ -12,6 +12,7 @@
 #define ACTIONS_DIR "output/.kiln/actions"
 #define LINKS_DIR "output/.kiln/links"
 #define SESSIONS_DIR "output/.kiln/sessions"
+#define RECORDS_DIR "records" /* DIR of langc verify. Only langc writes in it */
 
 enum { SHOWN = 160, SHOWN_CONTROL = 700, SOURCES = 9, FULL = 9 };
 /* Each target with a proof has two actions. The sizes are those of SESSION.md. */
@@ -633,13 +634,14 @@ static const char *pair_fault(const char *work, const Step *step, Session *now,
     return why;
 }
 
-static const char *accepted_fault(const Outcome *r, const Session *now)
+static const char *accepted_fault(const Outcome *r, const Session *now, const char *record,
+                                  size_t links)
 {
     char want[320];
     int n = snprintf(want, sizeof(want),
                      "{\"schema\":\"kiln-verify-v1\",\"result\":\"Accepted\",\"run\":\"%s\","
-                     "\"session\":\"%s\",\"record\":\"Unchecked\",\"links\":0}\n",
-                     now->run, now->session);
+                     "\"session\":\"%s\",\"record\":\"%s\",\"links\":%u}\n",
+                     now->run, now->session, record, (unsigned)links);
     if (r->late || r->signal || r->code)
         return "langc verify has a wrong exit";
     if (r->err.n)
@@ -648,26 +650,83 @@ static const char *accepted_fault(const Outcome *r, const Session *now)
          ? NULL : "langc verify did not give the Accepted line";
 }
 
-/* langc verify RUN.proof RUN.statement, for a session without a link. */
-static const char *verify_fault(const char *work, const Session *now)
+static const char *replay_fault(const Outcome *r)
 {
-    char dir[S12_PATH], name[80], proof[S12_PATH], statement[S12_PATH];
-    char *argv[] = {langc, "verify", proof, statement, NULL};
+    Blob want = {NULL, 0};
+    int ok = refusal_line(&want, "SESSION_REPLAY", NULL) && blob_same(&r->out, &want);
+    blob_free(&want);
+    if (r->late || r->signal || r->code != 1)
+        return "the second langc verify with --record has a wrong exit";
+    if (r->err.n)
+        return "the error output of the second langc verify with --record is not empty";
+    return ok ? NULL : "the second langc verify with --record did not give SESSION_REPLAY";
+}
+
+/* The runs of langc verify for one session. */
+typedef enum {
+    VERIFY_PLAIN, /* no --record */
+    VERIFY_FIRST, /* --record, the first use of the identifier */
+    VERIFY_AGAIN  /* the same command again */
+} VerifyRun;
+
+/* langc [--record RECORDS_DIR] verify RUN.proof RUN.statement. */
+static int verify_run(const char *work, const Session *now, int record, Outcome *r)
+{
+    char dir[S12_PATH], records[S12_PATH], proof[S12_PATH], statement[S12_PATH], name[80];
+    char *plain[] = {langc, "verify", proof, statement, NULL};
+    char *argv[] = {langc, "--record", records, "verify", proof, statement, NULL};
+    memset(r, 0, sizeof(*r));
+    snprintf(name, sizeof(name), "%s.proof", now->run);
+    if (!path_join(records, sizeof(records), work, RECORDS_DIR)
+        || !path_join(dir, sizeof(dir), work, SESSIONS_DIR)
+        || !path_join(proof, sizeof(proof), dir, name))
+        return 0;
+    snprintf(name, sizeof(name), "%s.statement", now->run);
+    return path_join(statement, sizeof(statement), dir, name)
+        && command_run(root_fd, record ? argv : plain, NULL, "verify", PROOF_MS, r);
+}
+
+static const char *verify_run_fault(const char *work, const Session *now, VerifyRun kind,
+                                    size_t links)
+{
     const char *why = "langc verify did not run";
     Outcome r;
-    memset(&r, 0, sizeof(r));
-    snprintf(name, sizeof(name), "%s.proof", now->run);
-    if (!path_join(dir, sizeof(dir), work, SESSIONS_DIR)
-        || !path_join(proof, sizeof(proof), dir, name))
-        return why;
-    snprintf(name, sizeof(name), "%s.statement", now->run);
-    if (path_join(statement, sizeof(statement), dir, name)
-        && command_run(root_fd, argv, NULL, "verify", PROOF_MS, &r))
-        why = accepted_fault(&r, now);
+    if (verify_run(work, now, kind != VERIFY_PLAIN, &r))
+        why = kind == VERIFY_AGAIN ? replay_fault(&r)
+            : accepted_fault(&r, now, kind == VERIFY_FIRST ? "FirstUse" : "Unchecked", links);
     if (why)
         outcome_print("verify", &r, SHOWN);
     outcome_free(&r);
     return why;
+}
+
+/* One record for each session with a proof, and no other name. */
+static const char *records_fault(const Track *t, const Session *now)
+{
+    char dir[S12_PATH], path[S12_PATH];
+    unsigned i;
+    int names = 1, ok = path_join(dir, sizeof(dir), t->work, RECORDS_DIR)
+                     && path_join(path, sizeof(path), dir, now->run) && !path_absent(path);
+    for (i = 0; ok && i < t->count; ++i) {
+        if (t->seen[i].session[0]) {
+            ok = path_join(path, sizeof(path), dir, t->seen[i].run) && !path_absent(path);
+            ++names;
+        }
+    }
+    return ok && folder_count(dir) == names
+         ? NULL : "the records directory does not have one name for each proof";
+}
+
+/* Without --record a statement with a link is refused. With it the record of the
+   maker must be there. The verify run of an earlier step made that record. */
+static const char *verify_fault(const Track *t, const Session *now, size_t links)
+{
+    const char *why = links ? NULL : verify_run_fault(t->work, now, VERIFY_PLAIN, links);
+    if (!why)
+        why = verify_run_fault(t->work, now, VERIFY_FIRST, links);
+    if (!why)
+        why = verify_run_fault(t->work, now, VERIFY_AGAIN, links);
+    return why ? why : records_fault(t, now);
 }
 
 static int pair_stays(const char *work, const Session *old)
@@ -931,9 +990,8 @@ static const char *files_fault(const Step *s, Track *t, Session *now, const Blob
     const char *why = run_is_new(t, now) ? NULL : "the run identifier is not new";
     if (!why && now->session[0])
         why = pair_fault(t->work, s, now, &t->seen[0]);
-    /* A proof with links needs --record, which is a later unit. */
-    if (!why && now->session[0] && !hits_before(s->links, ACTIONS))
-        why = verify_fault(t->work, now);
+    if (!why && now->session[0])
+        why = verify_fault(t, now, hits_before(s->links, ACTIONS));
     if (!why)
         why = now->session[0] ? rules_fault(s, t, now, out) : links_fault(s, t, now);
     if (why)
@@ -1164,7 +1222,7 @@ static int row_run(const Row *row)
     before.count = 0;
     fault[0] = 0;
     snprintf(name, sizeof(name), "%s.case", row->name);
-    ok = work_make(work, name);
+    ok = work_make(work, name) && folder(work, RECORDS_DIR, 0700);
     snprintf(name, sizeof(name), "%s.twin", row->name);
     ok = ok && work_make(other, name) && prepare(work, row) && prepare(other, row)
       && entries_read(work, ACTIONS_DIR, &before);
@@ -1577,12 +1635,94 @@ static int starts_control(void)
     return ok;
 }
 
+#define BAD_LINE "langc verify did not give the Accepted line"
+#define BAD_EXIT "langc verify has a wrong exit"
+#define BAD_REPLAY "the second langc verify with --record did not give SESSION_REPLAY"
+#define BAD_REPLAY_EXIT "the second langc verify with --record has a wrong exit"
+#define BAD_RECORDS "the records directory does not have one name for each proof"
+
+/* The first reply has the word FirstUse and one link. */
+static int replies_control(void)
+{
+    char text[320];
+    Outcome first, again;
+    int ok;
+    memset(&first, 0, sizeof(first));
+    memset(&again, 0, sizeof(again));
+    rule_session(&rule_now, 'c', 'd');
+    first.out.p = (unsigned char *)text;
+    first.out.n = (size_t)snprintf(text, sizeof(text),
+                                   "{\"schema\":\"kiln-verify-v1\",\"result\":\"Accepted\","
+                                   "\"run\":\"%s\",\"session\":\"%s\",\"record\":\"FirstUse\","
+                                   "\"links\":1}\n", rule_now.run, rule_now.session);
+    ok = reason_good("accepted", 0, accepted_fault(&first, &rule_now, "FirstUse", 1), NULL);
+    ok = reason_good("accepted", 1, accepted_fault(&first, &rule_now, "Unchecked", 1), BAD_LINE)
+      && ok;
+    ok = reason_good("accepted", 2, accepted_fault(&first, &rule_now, "FirstUse", 0), BAD_LINE)
+      && ok;
+    first.code = 1;
+    ok = reason_good("accepted", 3, accepted_fault(&first, &rule_now, "FirstUse", 1), BAD_EXIT)
+      && ok;
+    ok = reason_good("replay", 0, replay_fault(&first), BAD_REPLAY) && ok;
+    ok = refusal_line(&again.out, "SESSION_REPLAY", NULL)
+      && reason_good("replay", 1, replay_fault(&again), BAD_REPLAY_EXIT) && ok;
+    again.code = 1;
+    ok = reason_good("replay", 2, replay_fault(&again), NULL) && ok;
+    outcome_free(&again);
+    return ok;
+}
+
+typedef struct {
+    unsigned names;     /* 1: the session, 2: the maker, 4: a temporary name */
+    const char *reason; /* NULL: no fault */
+} RecordsCase;
+
+static const RecordsCase records_cases[] = {
+    {3, NULL}, {5, BAD_RECORDS}, {6, BAD_RECORDS}, {7, BAD_RECORDS}
+};
+
+static int records_make(const char *dir, const char *const *name, unsigned names)
+{
+    static const Blob none = {NULL, 0};
+    char path[S12_PATH];
+    unsigned i;
+    int ok = 1;
+    for (i = 0; ok && i < 3; ++i)
+        ok = path_join(path, sizeof(path), dir, name[i])
+          && (entry_remove(AT_FDCWD, path) || setup_fault("cannot remove", path))
+          && (!(names >> i & 1) || file_make(AT_FDCWD, path, &none, 0600));
+    return ok;
+}
+
+/* The second step has no proof, so it has no name. */
+static int records_control(void)
+{
+    static Track t;
+    const char *name[] = {rule_now.run, t.seen[0].run, ".kiln~1.0"};
+    char work[S12_PATH], dir[S12_PATH];
+    unsigned i;
+    int ok = 1, ready = path_join(work, sizeof(work), root, "rules") && folder(root, "rules", 0700)
+                     && folder(work, RECORDS_DIR, 0700)
+                     && path_join(dir, sizeof(dir), work, RECORDS_DIR);
+    rule_session(&rule_now, 'c', 'd');
+    rule_session(&t.seen[0], 'a', 'b');
+    memset(t.seen[1].run, 'e', 64);
+    t.work = work;
+    t.count = 2;
+    for (i = 0; ready && i < COUNT(records_cases); ++i)
+        ok = records_make(dir, name, records_cases[i].names)
+          && reason_good("records", i, records_fault(&t, &rule_now), records_cases[i].reason)
+          && ok;
+    return ready && ok;
+}
+
 /* Each control runs, so each one can show its fault. */
 static int rules_good(void)
 {
     int tags = tags_control(), starts = starts_control(), statement = statement_control();
     int entries = entries_control(), change = change_control();
-    return tags && starts && statement && entries && change;
+    int replies = replies_control(), records = records_control();
+    return tags && starts && statement && entries && change && replies && records;
 }
 
 /* The two lists. Two rows of one case have a letter after the name. */

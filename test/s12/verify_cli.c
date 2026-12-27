@@ -14,7 +14,11 @@ enum {
     AT_LENGTH = 44,
     AT_S9 = 48,
     LIMIT_MS = 600000,
-    TEXT = 256
+    TEXT = 256,
+    RECORD_SLOTS = 8,  /* an accepted record, see docs/SESSION.md */
+    RECORD_BYTES = 392,
+    AT_DECISION = 72,
+    STOP_TRIES = 3
 };
 
 typedef struct {
@@ -30,6 +34,13 @@ typedef struct {
     const Blob *statement;
     const Blob *proof;
 } Twin;
+
+/* A command that runs. The pid is 0 if there is no child to wait for. */
+typedef struct {
+    pid_t pid;
+    const char *out, *err;
+    struct timespec from;
+} Started;
 
 static AirStatement s;
 static AirWitness w;
@@ -47,16 +58,51 @@ static const Blob nothing;
 static int home = -1;
 static char workspace[S12_PATH], langc[S12_PATH], record_path[S12_PATH];
 static char proof_path[S12_PATH], statement_path[S12_PATH], root_hex[65];
+static char *verify_argv[] = {langc, "verify", proof_path, statement_path, NULL};
+static char *record_argv[] = {
+    langc, "--record", record_path, "verify", proof_path, statement_path, NULL
+};
+static Started started[2]; /* the commands of C5 and C8, so that clean can stop them */
 static unsigned checks, failures;
 
+/* Stop a child that has no wait yet, and its process group. Then wait for it. */
+static pid_t child_stop(pid_t pid, int *status)
+{
+    pid_t got;
+    kill(-pid, SIGKILL);
+    kill(pid, SIGKILL);
+    do {
+        got = waitpid(pid, status, 0);
+    } while (got < 0 && errno == EINTR);
+    return got;
+}
+
+/* Remove each name in DIR, then DIR. An absent DIR is correct. */
+static int record_remove(void)
+{
+    DIR *d = opendir(record_path);
+    const char *name;
+    int ok = 1;
+    while (d && (name = next_name(d, &ok)))
+        ok = entry_remove(dirfd(d), name) && ok;
+    if (d)
+        ok = !closedir(d) && ok;
+    return entry_remove(home, "record") && ok;
+}
+
+/* After a setup fault a command can still run. It must end before its files go. */
 static void clean(void)
 {
     static const char *const made[] = {
-        "statement", "proof", "input", "record", "run.out", "run.err"
+        "statement", "proof", "input", "run.out", "run.err", "two.out", "two.err"
     };
     unsigned i;
     if (home < 0)
         return;
+    for (i = 0; i < sizeof(started)/sizeof(*started); ++i)
+        if (started[i].pid > 0)
+            child_stop(started[i].pid, NULL);
+    record_remove();
     for (i = 0; i < sizeof(made)/sizeof(*made); ++i)
         entry_remove(home, made[i]);
     close(home);
@@ -226,6 +272,15 @@ static void put(const char *name, const Blob *b)
     need(file_make(home, name, b, 0600), name);
 }
 
+static void good_files(void)
+{
+    Blob file = {NULL, 0};
+    proof_file(&file, &good, proof.p, proof.n);
+    put("statement", &good);
+    put("proof", &file);
+    blob_free(&file);
+}
+
 /* The digest covers the complete statement with the main root. */
 static AirError give(void *context, const AirInitial *first, AirSessionDigest *out)
 {
@@ -243,20 +298,27 @@ static AirError give(void *context, const AirInitial *first, AirSessionDigest *o
 
 /* A usage error writes its text to standard error. Each other reply keeps
    standard error empty. */
+static int outcome_good(const Outcome *r, int code, const Blob *line)
+{
+    return r->code == code && !r->signal && !r->late && blob_same(&r->out, line)
+        && (code == 2 ? r->err.n != 0 : r->err.n == 0);
+}
+
+static void outcome_show(const Outcome *r, int code, const Blob *line)
+{
+    printf("  expected exit %d, actual exit %d, signal %d, late %d\n",
+           code, r->code, r->signal, r->late);
+    show("expected output", line);
+    show("actual output", &r->out);
+    show("actual error output", &r->err);
+}
+
 static void reply(const char *name, char **argv, int code, const Blob *line)
 {
     Outcome r;
-    int ok;
     need(command_run(home, argv, NULL, "run", LIMIT_MS, &r), name);
-    ok = r.code == code && !r.signal && !r.late && blob_same(&r.out, line)
-        && (code == 2 ? r.err.n != 0 : r.err.n == 0);
-    if (!judge(name, ok)) {
-        printf("  expected exit %d, actual exit %d, signal %d, late %d\n",
-               code, r.code, r.signal, r.late);
-        show("expected output", line);
-        show("actual output", &r.out);
-        show("actual error output", &r.err);
-    }
+    if (!judge(name, outcome_good(&r, code, line)))
+        outcome_show(&r, code, line);
     outcome_free(&r);
 }
 
@@ -439,48 +501,287 @@ static void open_plans(void)
     blob_free(&x);
 }
 
-/* B and C */
+/* B */
 
-static void accepted(void)
+/* The reply to the good files. */
+static void accepted_line(Blob *out, const char *word)
 {
     char line[512], run[65], session[65];
     unsigned char d[32];
-    char *argv[5];
-    Blob want = {NULL, 0};
     int n;
     digest_of(good.p, good.n, d);
     hex_of(run_id, run);
     hex_of(d, session);
     n = snprintf(line, sizeof(line),
                  "{\"schema\":\"kiln-verify-v1\",\"result\":\"Accepted\",\"run\":\"%s\","
-                 "\"session\":\"%s\",\"record\":\"Unchecked\",\"links\":0}\n", run, session);
-    need(n > 0 && (size_t)n < sizeof(line) && blob_add(&want, line, (size_t)n), "line");
-    argv[0] = langc;
-    argv[1] = "verify";
-    argv[2] = proof_path;
-    argv[3] = statement_path;
-    argv[4] = NULL;
-    reply("B accepted, first run", argv, 0, &want);
-    reply("B accepted, second run has the same reply", argv, 0, &want);
+                 "\"session\":\"%s\",\"record\":\"%s\",\"links\":0}\n", run, session, word);
+    need(n > 0 && (size_t)n < sizeof(line) && blob_add(out, line, (size_t)n), "line");
+}
+
+static void accepted(void)
+{
+    Blob want = {NULL, 0};
+    accepted_line(&want, "Unchecked");
+    reply("B accepted, first run", verify_argv, 0, &want);
+    reply("B accepted, second run has the same reply", verify_argv, 0, &want);
     blob_free(&want);
 }
 
-/* On purpose until unit U5: the command has no record code before that unit,
-   so it cannot read or write DIR and gives SESSION_RECORD. */
+/* C: the good files with --record DIR */
+
+static Blob first_use, replay, record; /* the two replies and the record */
+static char run_name[65];              /* the name of the record in DIR */
+
+/* Each action ran one time, which is decision 2. Each one is a representative,
+   so the tag of a slot is that of the statement. */
+static void record_make(void)
+{
+    unsigned char d[32];
+    unsigned i;
+    int ok;
+    hex_of(run_id, run_name);
+    digest_of(good.p, good.n, d);
+    ok = blob_add(&record, "KILNUSE1", 8) && blob_add(&record, run_id, sizeof(run_id))
+        && blob_add(&record, d, sizeof(d));
+    for (i = 0; ok && i < RECORD_SLOTS; ++i)
+        ok = blob_word(&record, i < ACTIONS ? 2 : 0);
+    for (i = 0; ok && i < ACTIONS; ++i)
+        ok = blob_add(&record, tags.tag[i].bytes, 32);
+    need(ok && blob_fill(&record, 0, 32*(RECORD_SLOTS - ACTIONS)), "record");
+    digest_of(record.p, record.n, d);
+    need(blob_add(&record, d, sizeof(d)) && record.n == RECORD_BYTES, "record");
+}
+
+static void record_new(void)
+{
+    need((record_remove() && !mkdirat(home, "record", 0700))
+         || setup_fault("cannot make a new directory", "record"), "record");
+}
+
+/* DIR has a file with the name of the run and these bytes, and no other name.
+   Without bytes DIR is empty. */
+static int record_matches(const Blob *bytes, char *why, size_t size)
+{
+    DirFile want = {run_name, bytes, 0600};
+    return dir_same(record_path, &want, bytes ? 1 : 0, why, size);
+}
+
+static void dir_holds(const char *name, const Blob *bytes)
+{
+    char why[TEXT];
+    if (!judge(name, record_matches(bytes, why, sizeof(why))))
+        printf("  %s\n", why);
+}
+
+/* C1 to C3. The result is the time of C1 in milliseconds. */
+static long record_used(void)
+{
+    struct timespec from;
+    long ms;
+    Blob line = {NULL, 0};
+    record_new();
+    clock_gettime(CLOCK_MONOTONIC, &from);
+    reply("C1 the first use of the identifier", record_argv, 0, &first_use);
+    ms = elapsed_ms(&from);
+    dir_holds("C1 DIR has only the record", &record);
+    reply("C2 the same command again", record_argv, 1, &replay);
+    dir_holds("C2 the record is not changed", &record);
+    accepted_line(&line, "Unchecked");
+    reply("C3 the good files with no --record after C1", verify_argv, 0, &line);
+    dir_holds("C3 the record is not changed", &record);
+    blob_free(&line);
+    return ms;
+}
+
+static void false_proof(void)
+{
+    Blob p = {NULL, 0}, file = {NULL, 0}, line = {NULL, 0};
+    copy_of(&proof, &p);
+    p.p[p.n/2] ^= 1;
+    proof_file(&file, &good, p.p, p.n);
+    need(refusal_line(&line, "SESSION_PROOF", air_error(direct(&good, p.p, p.n))), "line");
+    record_new();
+    put("proof", &file);
+    reply("C4 one changed bit in the proof", record_argv, 1, &line);
+    dir_holds("C4 a false proof makes no record", NULL);
+    good_files();
+    reply("C4 the good proof after the false one", record_argv, 0, &first_use);
+    dir_holds("C4 DIR has only the record", &record);
+    blob_free(&p);
+    blob_free(&file);
+    blob_free(&line);
+}
+
+/* C is a place in `started`. It gets a pid only after a good fork, because clean
+   sends a signal to that pid. */
+static void command_start(Started *c, const char *out, const char *err)
+{
+    pid_t pid;
+    clock_gettime(CLOCK_MONOTONIC, &c->from);
+    pid = fork();
+    need(pid >= 0 || setup_fault("cannot fork", out), "start");
+    if (!pid)
+        command_child(home, record_argv, NULL, out, err);
+    c->pid = pid;
+    c->out = out;
+    c->err = err;
+    setpgid(pid, pid);
+}
+
+/* Check for an exit before applying the time limit, as in command_run.
+   Collect the status and both streams once, when the child ends. */
+static int command_running(Started *c, Outcome *r)
+{
+    int status = 0;
+    pid_t got, pid = c->pid;
+    if (!pid)
+        return 0;
+    do {
+        got = waitpid(pid, &status, WNOHANG);
+    } while (got < 0 && errno == EINTR);
+    if (!got && elapsed_ms(&c->from) <= LIMIT_MS)
+        return 1;
+    memset(r, 0, sizeof(*r));
+    if (!got) {
+        r->late = 1;
+        got = child_stop(pid, &status);
+    }
+    c->pid = 0;
+    need(got == pid || setup_fault("cannot wait", c->out), "end");
+    r->code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    r->signal = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
+    need((r->code != 126 && r->code != 127)
+         || setup_fault("the command did not start", c->out), "end");
+    need(file_read(home, c->out, &r->out) && file_read(home, c->err, &r->err), "end");
+    need((entry_remove(home, c->out) && entry_remove(home, c->err))
+         || setup_fault("cannot remove", c->out), "end");
+    return 0;
+}
+
+/* Poll both children on each pass. In C8, signal the one child after stop_ms.
+   Count only time from the signal to the last poll that saw it running. */
+static long command_end(long stop_ms, Outcome *first, Outcome *second)
+{
+    struct timespec stop, nap = {0, 2000000};
+    long ran = 0;
+    int sent = 0;
+    for (;;) {
+        long now = sent ? elapsed_ms(&stop) : 0;
+        int a = command_running(&started[0], first);
+        int b = second && command_running(&started[1], second);
+        if (!a && !b)
+            break;
+        if (a)
+            ran = now;
+        if (a && !sent && stop_ms >= 0 && elapsed_ms(&started[0].from) >= stop_ms) {
+            sent = !kill(started[0].pid, SIGINT);
+            clock_gettime(CLOCK_MONOTONIC, &stop);
+        }
+        nanosleep(&nap, NULL);
+    }
+    return ran;
+}
+
+/* The test starts both before it waits. It does not know if both were past step 6
+   at the same time. */
+static void two_processes(void)
+{
+    Outcome a, b;
+    int ok;
+    record_new();
+    command_start(&started[0], "run.out", "run.err");
+    command_start(&started[1], "two.out", "two.err");
+    command_end(-1, &a, &b);
+    ok = (outcome_good(&a, 0, &first_use) && outcome_good(&b, 1, &replay))
+      || (outcome_good(&b, 0, &first_use) && outcome_good(&a, 1, &replay));
+    if (!judge("C5 two processes give one FirstUse and one SESSION_REPLAY", ok)) {
+        outcome_show(&a, 0, &first_use);
+        outcome_show(&b, 1, &replay);
+    }
+    dir_holds("C5 DIR has only the record", &record);
+    outcome_free(&a);
+    outcome_free(&b);
+}
+
+/* C6 and C7. The changed bit is in the decision of slot 0, so only H shows it. */
+static void record_faults(void)
+{
+    char path[S12_PATH];
+    Blob bad = {NULL, 0}, line = {NULL, 0};
+    copy_of(&record, &bad);
+    bad.p[AT_DECISION] ^= 1;
+    record_new();
+    /* record_path starts at the current directory, not at home. */
+    need(path_join(path, sizeof(path), record_path, run_name)
+         && file_make(AT_FDCWD, path, &bad, 0600), "record");
+    need(refusal_line(&line, "SESSION_RECORD", NULL), "line");
+    reply("C6 one changed bit in the record", record_argv, 1, &line);
+    dir_holds("C6 the damaged record is not changed", &bad);
+    need(record_remove() || setup_fault("cannot remove", "record"), "record");
+    reply("C7 DIR is absent", record_argv, 1, &line);
+    judge("C7 DIR is still absent", path_absent(record_path));
+    blob_free(&bad);
+    blob_free(&line);
+}
+
+/* C1 took ms. The first signal comes after half of that time. A try with a complete
+   reply does not count if the command ended before the signal or soon after it, because
+   the interrupt was late. The next try has half of the delay. A command that loses the
+   signal runs for half of ms or more after it. So a complete reply more than a quarter
+   of ms after the signal is a failure. An interrupt after the link can leave a
+   complete record and no reply. Check the replay, then try earlier. C8 needs
+   at least one interrupt before the link. */
+static void interrupted(long ms)
+{
+    Outcome r;
+    char why[TEXT];
+    unsigned i;
+    long delay = ms/2, ran;
+    int full, stopped, linked, late = 1, ok = 0;
+    for (i = 0; late && i < STOP_TRIES; ++i) {
+        record_new();
+        command_start(&started[0], "run.out", "run.err");
+        ran = command_end(delay, &r, NULL);
+        full = outcome_good(&r, 0, &first_use);
+        stopped = outcome_good(&r, 130, &nothing);
+        linked = stopped && record_matches(&record, why, sizeof(why));
+        late = linked || (full && ran <= ms/4);
+        ok = stopped && !linked;
+        printf("  NOTE C8: SIGINT after %ld ms%s\n", delay,
+               linked ? ", the link came first" : late ? ", the reply came first" : "");
+        if (linked)
+            reply("C8 replay after the link", record_argv, 1, &replay);
+        if (late)
+            dir_holds("C8 a late interrupt leaves the record", &record);
+        if (full && !late)
+            printf("  the command lost the signal and ran for %ld ms after it, limit %ld ms\n",
+                   ran, ms/4);
+        if (!late && !ok)
+            outcome_show(&r, 130, &nothing);
+        outcome_free(&r);
+        delay /= 2;
+    }
+    if (!judge("C8 an interrupt before the link gives exit 130 and no output", ok))
+        return;
+    dir_holds("C8 an interrupt leaves DIR empty", NULL);
+    reply("C8 the same files after the interrupt", record_argv, 0, &first_use);
+    dir_holds("C8 DIR has only the record", &record);
+}
+
 static void with_record(void)
 {
-    char *argv[7];
-    Blob line = {NULL, 0};
-    argv[0] = langc;
-    argv[1] = "--record";
-    argv[2] = record_path;
-    argv[3] = "verify";
-    argv[4] = proof_path;
-    argv[5] = statement_path;
-    argv[6] = NULL;
-    need(refusal_line(&line, "SESSION_RECORD", NULL), "line");
-    reply("C the good files with --record", argv, 1, &line);
-    blob_free(&line);
+    long ms;
+    record_make();
+    accepted_line(&first_use, "FirstUse");
+    need(refusal_line(&replay, "SESSION_REPLAY", NULL), "line");
+    ms = record_used();
+    false_proof();
+    two_processes();
+    record_faults();
+    interrupted(ms);
+    blob_free(&first_use);
+    blob_free(&replay);
+    blob_free(&record);
 }
 
 /* D and E */
@@ -734,15 +1035,6 @@ static void place_make(const char *build)
          && path_join(statement_path, sizeof(statement_path), workspace, "statement")
          && path_join(record_path, sizeof(record_path), workspace, "record"), "workspace");
     need(!mkdirat(home, "record", 0700) || setup_fault("cannot make", "record"), "workspace");
-}
-
-static void good_files(void)
-{
-    Blob file = {NULL, 0};
-    proof_file(&file, &good, proof.p, proof.n);
-    put("statement", &good);
-    put("proof", &file);
-    blob_free(&file);
 }
 
 int main(int argc, char **argv)

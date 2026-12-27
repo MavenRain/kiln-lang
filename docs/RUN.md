@@ -434,4 +434,6 @@ steps to the public inputs. The host still checks the processes,
 repeated results, staging, journal and publication. Failures and
 cuts stay in the file and worker tests. Preserve both B12 and B13
 counterexamples. [S12](SESSION.md#state-of-the-code) has links for
-hits. It still needs the write of a use record.
+hits. `langc --record DIR verify PROOF STATEMENT` writes a use record
+for each session that it accepts. It refuses a second use of the run
+identifier.

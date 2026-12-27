@@ -1,7 +1,8 @@
 /* Check one session proof file against one session statement file. The file
    formats and the order of the checks are those of docs/SESSION.md. Each of the
-   two files is read one time, and all checks use those bytes. The last part
-   gives the session line of build --session. */
+   two files is read one time, and all checks use those bytes. With --record this
+   part also writes the record of an accepted session. The last part gives the
+   session line of build --session. */
 #define _POSIX_C_SOURCE 200809L
 #include "air_internal.h"
 #include "runtime.h"
@@ -25,7 +26,7 @@ enum {
 
 typedef enum {
     SV_OK, SV_FILE, SV_LENGTH, SV_FORMAT, SV_PLAN, SV_STATEMENT,
-    SV_LINK_MISSING, SV_LINK_WRONG, SV_LINK_UNKNOWN, SV_PROOF, SV_RECORD
+    SV_LINK_MISSING, SV_LINK_WRONG, SV_LINK_UNKNOWN, SV_REPLAY, SV_PROOF, SV_RECORD
 } SvCode;
 
 typedef struct { unsigned char *p; size_t n; } SvBytes;
@@ -72,7 +73,7 @@ static const char *code_text(SvCode code)
     static const char *const names[] = {
         "OK", "SESSION_FILE", "SESSION_LENGTH", "SESSION_FORMAT", "SESSION_PLAN",
         "SESSION_STATEMENT", "SESSION_LINK_MISSING", "SESSION_LINK_WRONG",
-        "SESSION_LINK_UNKNOWN", "SESSION_PROOF", "SESSION_RECORD"
+        "SESSION_LINK_UNKNOWN", "SESSION_REPLAY", "SESSION_PROOF", "SESSION_RECORD"
     };
     return names[code];
 }
@@ -342,50 +343,189 @@ static SvCode check_maker(int dir, const SvLink *l, const ZkDigest *tag)
 }
 
 /* Step 5. A statement has a tag for each representative, and K counts them. The
-   directory must open for a statement with no link too. */
-static SvCode check_links(const SvStatement *s, const char *record)
+   directory must open for a statement with no link too. DIR gets its descriptor,
+   which the caller closes, or -1. */
+static SvCode check_links(const SvStatement *s, const char *record, int *dir)
 {
     const BuildGraph *g = &s->plan.graph;
     unsigned i, k = 0;
     SvCode e = SV_OK;
-    int dir;
+    *dir = -1;
     if (!record)
         return s->linked ? SV_LINK_UNKNOWN : SV_OK;
-    dir = open(record, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dir < 0)
+    *dir = open(record, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (*dir < 0)
         return SV_RECORD;
     for (i = 0; !e && i < g->count; ++i) {
         if (s->linked >> i & 1)
-            e = check_maker(dir, &s->link[i], &s->tags.tag[k]);
+            e = check_maker(*dir, &s->link[i], &s->tags.tag[k]);
         k += g->key[i] == i;
     }
-    close(dir);
+    return e;
+}
+
+/* Step 6. The identifier is used also if the record is that of a different
+   statement. */
+static SvCode check_replay(int dir, const ZkDigest *run)
+{
+    SvRecord r;
+    SvCode e = read_record(dir, run, &r);
+    if (e == SV_LINK_UNKNOWN)
+        return SV_OK;
+    return e ? e : SV_REPLAY;
+}
+
+static unsigned char *add_bytes(unsigned char *p, const void *from, size_t n)
+{
+    memcpy(p, from, n);
+    return p + n;
+}
+
+static unsigned char *add_word(unsigned char *p, uint32_t n)
+{
+    zk_word(p, n);
+    return p + 4;
+}
+
+/* OUT gets all SV_RECORD_BYTES. The tags of S are by representative, and those of
+   the record are by slot. */
+static void record_bytes(const SvStatement *s, unsigned char *out)
+{
+    const BuildGraph *g = &s->plan.graph;
+    unsigned char *p = add_bytes(out, "KILNUSE1", 8);
+    ZkDigest h, tag[BUILD_SLOTS];
+    unsigned i, k = 0;
+    memset(tag, 0, sizeof(tag));
+    p = add_bytes(p, s->run.bytes, 32);
+    p = add_bytes(p, s->digest.digest.bytes, 32);
+    for (i = 0; i < BUILD_SLOTS; ++i) {
+        p = add_word(p, i < g->count ? s->plan.options.step[i].decision : 0);
+        if (i < g->count && g->key[i] == i)
+            tag[i] = s->tags.tag[k++];
+    }
+    p = add_bytes(p, tag, sizeof(tag));
+    h = zk_raw_hash(out, (ZkLength){SV_RECORD_BYTES - 32});
+    add_bytes(p, h.bytes, 32);
+}
+
+/* The state of the process before the store of a session. */
+typedef struct {
+    sigset_t mask;
+    struct sigaction size;
+} SignalHold;
+
+/* Block each signal that can end the process between the two files. The first
+   four below come from a fault of the program, and POSIX gives no result for
+   them when they are blocked. SIGXFSZ is ignored, so that a write above the file
+   size limit gives a fault and the command goes on. */
+static void hold_signals(SignalHold *old)
+{
+    struct sigaction ignore = {0};
+    sigset_t held;
+    ignore.sa_handler = SIG_IGN;
+    sigemptyset(&ignore.sa_mask);
+    sigaction(SIGXFSZ, &ignore, &old->size);
+    sigfillset(&held);
+    sigdelset(&held, SIGFPE);
+    sigdelset(&held, SIGILL);
+    sigdelset(&held, SIGSEGV);
+    sigdelset(&held, SIGBUS);
+    sigdelset(&held, SIGXFSZ);
+    sigprocmask(SIG_BLOCK, &held, &old->mask);
+}
+
+/* The action comes first, because the handlers of the signals that wait run when
+   the mask comes back. */
+static void release_signals(const SignalHold *old)
+{
+    sigaction(SIGXFSZ, &old->size, NULL);
+    sigprocmask(SIG_SETMASK, &old->mask, NULL);
+}
+
+/* The handler cannot set the mark while the store holds SIGINT, so an interrupt
+   that waits counts too. But if SIGINT was blocked before the store, the handler
+   does not run after it, and such an interrupt does not count. */
+static int stop_held(volatile sig_atomic_t *stop, const sigset_t *mask)
+{
+    sigset_t waits;
+    sigemptyset(&waits);
+    sigpending(&waits);
+    return *stop || (sigismember(&waits, SIGINT) == 1 && !sigismember(mask, SIGINT));
+}
+
+/* A new file with a name that is never a record, as in fs_atomic. */
+static int open_temporary(int dir, char *name, size_t size)
+{
+    int fd = -1;
+    unsigned i;
+    for (i = 0; i < 128; ++i) {
+        snprintf(name, size, ".kiln~%ld.%u", (long)getpid(), i);
+        fd = openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd >= 0 || errno != EEXIST)
+            break;
+    }
+    return fd;
+}
+
+/* Step 8. linkat fails if the name exists, so the first record stays. The signals
+   wait as for the two files of a session, so only a kill or a failed removal can
+   leave the temporary file. After an interrupt the caller gives no reply, and the
+   code has no use. */
+static SvCode store_record(int dir, const SvStatement *s, volatile sig_atomic_t *stop)
+{
+    unsigned char file[SV_RECORD_BYTES];
+    char temp[64];
+    SignalHold old;
+    Digest name;
+    SvCode e = SV_RECORD;
+    int fd, ok;
+    record_bytes(s, file);
+    air_hex(s->run, &name);
+    hold_signals(&old);
+    fd = open_temporary(dir, temp, sizeof(temp));
+    if (fd >= 0) {
+        ok = fs_bytes(fd, file, sizeof(file)) == FS_OK && !fchmod(fd, 0600) && !fsync(fd);
+        ok = !close(fd) && ok;
+        if (ok && !stop_held(stop, &old.mask)) {
+            if (!linkat(dir, temp, dir, name.hex, 0))
+                e = SV_OK;
+            else if (errno == EEXIST)
+                e = SV_REPLAY;
+        }
+        if (unlinkat(dir, temp, 0) || (!e && fsync(dir)))
+            e = SV_RECORD;
+    }
+    release_signals(&old);
     return e;
 }
 
 /* The digest in the proof file must be that of the statement bytes. Without
    this test nothing binds the run identifier and the links to the proof. */
 static SvCode check_pair(const SvProof *p, const SvStatement *s, const char *record,
-                         AirError *detail)
+                         volatile sig_atomic_t *stop, AirError *detail)
 {
+    int dir = -1;
     SvCode e;
     if (memcmp(p->session.bytes, s->digest.digest.bytes, 32))
         return SV_STATEMENT;
     e = match_links(s);
     if (!e)
-        e = check_links(s, record);
-    if (e)
-        return e;
-    /* Unit U5 adds steps 6 and 8. Until then refuse, because no replay can be
-       found. */
-    if (record)
-        return SV_RECORD;
-    *detail = air_verify_session(&s->plan, &s->tags, &s->digest, &s->root, p->bytes, p->n);
-    return *detail ? SV_PROOF : SV_OK;
+        e = check_links(s, record, &dir);
+    if (!e && record)
+        e = check_replay(dir, &s->run);
+    if (!e) {
+        *detail = air_verify_session(&s->plan, &s->tags, &s->digest, &s->root, p->bytes, p->n);
+        e = *detail ? SV_PROOF : SV_OK;
+    }
+    if (!e && record)
+        e = store_record(dir, s, stop);
+    if (dir >= 0)
+        close(dir);
+    return e;
 }
 
 static SvCode check_files(SvWork *w, const char *proof, const char *statement,
-                          const char *record)
+                          const char *record, volatile sig_atomic_t *stop)
 {
     SvCode e;
     if (!read_file(statement, SV_STATEMENT_CAP, &w->statement_file) ||
@@ -394,7 +534,7 @@ static SvCode check_files(SvWork *w, const char *proof, const char *statement,
     e = read_statement(&w->statement_file, &w->statement, &w->detail);
     if (!e)
         e = read_proof(&w->proof_file, &w->proof);
-    return e ? e : check_pair(&w->proof, &w->statement, record, &w->detail);
+    return e ? e : check_pair(&w->proof, &w->statement, record, stop, &w->detail);
 }
 
 /* A reply that cannot be written is not an answer. */
@@ -412,31 +552,44 @@ static int refused(SvCode code, AirError detail)
     return written(1);
 }
 
-/* Only a statement with no link and no record directory comes here. */
-static int accepted(const SvStatement *s)
+/* With no record directory no replay can be found. Step 5 refuses each link then, so
+   the count is 0. */
+static int accepted(const SvStatement *s, const char *record)
 {
     Digest run, session;
+    unsigned i, links = 0;
+    for (i = 0; i < BUILD_SLOTS; ++i)
+        links += s->linked >> i & 1;
     air_hex(s->run, &run);
     air_hex(s->digest.digest, &session);
     printf("{\"schema\":\"kiln-verify-v1\",\"result\":\"Accepted\",\"run\":\"%s\","
-           "\"session\":\"%s\",\"record\":\"Unchecked\",\"links\":0}\n",
-           run.hex, session.hex);
+           "\"session\":\"%s\",\"record\":\"%s\",\"links\":%u}\n",
+           run.hex, session.hex, record ? "FirstUse" : "Unchecked", links);
     return written(0);
 }
 
+/* An interrupt before the reply gives no output and the exit 130, also in place of
+   a refusal. SIGINT is blocked before the last test of the mark, and there is no
+   reply_end: it would let a late interrupt change the exit after the reply. So
+   SIGINT stays blocked until the process ends. */
 int air_verify_files(const char *proof, const char *statement, const char *record)
 {
+    Invocation inv = {0};
     SvWork *w = calloc(1, sizeof(*w));
     SvCode e;
-    int status;
-    if (!w)
+    int status = 130;
+    if (!w || !file_begin(&inv)) {
+        free(w);
         return refused(SV_FILE, AIR_OK);
-    e = check_files(w, proof, statement, record);
-    status = e ? refused(e, w->detail) : accepted(&w->statement);
+    }
+    e = check_files(w, proof, statement, record, inv.options.stop);
+    reply_begin(NULL);
+    if (!*inv.options.stop)
+        status = e ? refused(e, w->detail) : accepted(&w->statement, record);
     free(w->statement_file.p);
     free(w->proof_file.p);
     free(w);
-    return status;
+    return file_end(status);
 }
 
 /* The inventory must have one place for each cache slot of the relation. */
@@ -826,18 +979,6 @@ static void session_tags(const BuildGraph *g, const AirReceipt *r, const AirBlin
     tags->count = k;
 }
 
-static unsigned char *add_bytes(unsigned char *p, const void *from, size_t n)
-{
-    memcpy(p, from, n);
-    return p + n;
-}
-
-static unsigned char *add_word(unsigned char *p, uint32_t n)
-{
-    zk_word(p, n);
-    return p + 4;
-}
-
 enum { LINK_ENTRY_BYTES = 204, LINK_PATH = 96 };
 
 /* PATH has LINK_PATH bytes. The hex digits of the name are lower case. */
@@ -1085,17 +1226,6 @@ typedef struct {
     const sigset_t *mask;
 } SessionFile;
 
-/* The handler cannot set the mark while the store holds SIGINT, so an interrupt
-   that waits counts too. But if SIGINT was blocked before the store, the handler
-   does not run after it, and such an interrupt does not count. */
-static int stop_held(const SessionFile *f)
-{
-    sigset_t waits;
-    sigemptyset(&waits);
-    sigpending(&waits);
-    return *f->stop || (sigismember(&waits, SIGINT) == 1 && !sigismember(f->mask, SIGINT));
-}
-
 /* The last stop test is when all bytes are on the disk. A later interrupt
    counts as one after the rename. */
 static FsCode session_writer(int fd, void *arg)
@@ -1106,7 +1236,7 @@ static FsCode session_writer(int fd, void *arg)
         code = fs_bytes(fd, f->body, f->body_n);
     if (code == FS_OK && fsync(fd))
         code = FS_IO;
-    return code == FS_OK && stop_held(f) ? FS_IO : code;
+    return code == FS_OK && stop_held(f->stop, f->mask) ? FS_IO : code;
 }
 
 static FsCode session_file(int state, const char *name)
@@ -1116,40 +1246,6 @@ static FsCode session_file(int state, const char *name)
     if (code == FS_OK)
         close(fd);
     return code;
-}
-
-/* The state of the process before the store of a session. */
-typedef struct {
-    sigset_t mask;
-    struct sigaction size;
-} SignalHold;
-
-/* Block each signal that can end the process between the two files. The first
-   four below come from a fault of the program, and POSIX gives no result for
-   them when they are blocked. SIGXFSZ is ignored, so that a write above the file
-   size limit gives a fault and the command goes on. */
-static void hold_signals(SignalHold *old)
-{
-    struct sigaction ignore = {0};
-    sigset_t held;
-    ignore.sa_handler = SIG_IGN;
-    sigemptyset(&ignore.sa_mask);
-    sigaction(SIGXFSZ, &ignore, &old->size);
-    sigfillset(&held);
-    sigdelset(&held, SIGFPE);
-    sigdelset(&held, SIGILL);
-    sigdelset(&held, SIGSEGV);
-    sigdelset(&held, SIGBUS);
-    sigdelset(&held, SIGXFSZ);
-    sigprocmask(SIG_BLOCK, &held, &old->mask);
-}
-
-/* The action comes first, because the handlers of the signals that wait run when
-   the mask comes back. */
-static void release_signals(const SignalHold *old)
-{
-    sigaction(SIGXFSZ, &old->size, NULL);
-    sigprocmask(SIG_SETMASK, &old->mask, NULL);
 }
 
 static FsCode link_writer(int fd, void *arg)

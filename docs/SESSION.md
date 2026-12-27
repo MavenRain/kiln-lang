@@ -534,7 +534,7 @@ stay equal.
 
 ## State of the code
 
-This is the state at the end of U4. A unit that changes a part also changes
+This is the state at the end of U5. A unit that changes a part also changes
 this section.
 
 | Part | State |
@@ -545,21 +545,28 @@ this section.
 | Link entries (U4) | Built. `build --session` writes one for each action that it ran, and reads one for each hit. |
 | Links in the statement (U4) | Built. Each hit has one link. A hit with no good link entry gives LinkMissing. |
 | Step 5 of `verify` (U4) | Built. With `--record` it reads the record of each maker. |
-| Steps 6 and 8, the write of a record (U5) | Not built. With `--record` a statement that passes step 5 gives SESSION_RECORD. |
-| SESSION_REPLAY, and Accepted with FirstUse (U5) | Not built. No command gives these replies. |
+| Steps 6 and 8, the write of a record (U5) | Built. With `--record` it finds a replay and writes a record after a good proof. |
+| SESSION_REPLAY, and Accepted with FirstUse (U5) | Built. `verify` gives these replies only with `--record`. |
 | MCP tool (U6) and HTTP route (U7) | Not built |
 | Size table and aggregation (U8) | Not built |
 
-Thus before U5 `verify` accepts no statement with a link. If such a
-statement passes step 4, it gives SESSION_LINK_UNKNOWN without `--record`.
-With `--record` it gives the fault of step 5, or SESSION_RECORD if step 5
-finds no fault. In each case `verify` does not come to step 7. Only
-`build --session` checks the proof of such a statement, before it writes
-a file.
+With `--record DIR`, `verify` accepts a statement with links if DIR has the
+record of each maker and no step refuses the files. Without `--record` such
+a statement gives SESSION_LINK_UNKNOWN if it passes step 4.
 
-No command writes a record before U5. The test `s12-refuse-test` makes the
-records for step 5 itself. Its rows F07, O16, L17 and U02 want
-SESSION_REPLAY. They get SESSION_RECORD, so this test fails until U5.
+Each row of `s12-refuse-test` passes, but the exit of this test is not 0
+while names in it need a real proof. `s12-session-witness-test` does steps
+6 and 8 with no real proof, and it passes. `s12-verify-test` and
+`s12-session-test` have the rows with real proofs. With the code of U5
+`s12-verify-test` passes. The rows D1, D2, D3 and N20 of `s12-session-test`,
+which verify their proofs with `--record`, pass too.
+
+Open claim: `verify` flushes the record and DIR with fsync, as `build` does
+for its files. On macOS fsync does not make the drive write its cache, and
+no test covers a loss of power. After one, a record can be gone, and then
+its identifier can be accepted again. This limits the sentence "each
+identifier has at most one accepted reply" in the section
+[Use of an identifier](#use-of-an-identifier).
 
 ## Rules made clear after the acceptance
 

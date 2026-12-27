@@ -8,9 +8,10 @@
 
 typedef enum { OBJ_A, OBJ_B, OBJ_C, OBJ_D, OBJ_RECORD_A, OBJ_RECORD_B, OBJ_COUNT } Object;
 
-/* How a file is in the case directory. */
+/* How a file is in the case directory, or a record in DIR. AS_LINK_ABSENT is a
+   symbolic link with an absent target. */
 typedef enum {
-    AS_FILE, AS_ABSENT, AS_DIR, AS_FIFO, AS_CLOSED, AS_LINK, AS_LINK_DIR
+    AS_FILE, AS_ABSENT, AS_DIR, AS_FIFO, AS_CLOSED, AS_LINK, AS_LINK_DIR, AS_LINK_ABSENT
 } FileKind;
 
 /* PLAN_ACCEPTED: the case is correct only if the S9 check accepts the
@@ -25,12 +26,12 @@ typedef enum { RECORDED, PLAIN, EXCHANGED } Form;
 typedef enum {
     ST_ABSENT, ST_D0, ST_DA, ST_DAB, ST_ONLY_B, ST_A_DAMAGED, ST_A_RENAMED, ST_A_MAGIC, ST_A_CLOSED,
     ST_A_SHORT, ST_A_LONG, ST_A_DECISION, ST_A_REPEAT, ST_A_CAPITALS, ST_BY_SLOT, ST_OTHER_TAG,
-    ST_DIR_CLOSED, ST_DIR_FILE, ST_A_LINKED
+    ST_DIR_CLOSED, ST_DIR_FILE, ST_A_LINKED, ST_DA_BY_LINK, ST_A_NO_TARGET, ST_A_AS_DIR, ST_A_AS_FIFO
 } DirState;
 
 /* The form of a DIR that exists. DIR_LINKED: its one record is a symbolic link
-   to a file beside DIR. */
-typedef enum { DIR_OPEN, DIR_CLOSED, DIR_AS_FILE, DIR_LINKED } DirForm;
+   to a file beside DIR. DIR_BY_LINK: DIR is a symbolic link to a directory. */
+typedef enum { DIR_OPEN, DIR_CLOSED, DIR_AS_FILE, DIR_LINKED, DIR_BY_LINK } DirForm;
 
 typedef struct {
     unsigned id; /* the file name is this byte 32 times, in hex */
@@ -38,6 +39,7 @@ typedef struct {
     const char *edit;
     unsigned mode;
     int capitals; /* the hex digits of the name are upper case */
+    FileKind kind; /* if it is not AS_FILE, this is the only name in DIR */
 } StateFile;
 
 typedef struct {
@@ -84,6 +86,11 @@ static const StateDef *state_of(DirState s)
     static const StateDef dir_closed = {1, 0, {NO_FILE, NO_FILE}, DIR_CLOSED};
     static const StateDef dir_file = {1, 0, {NO_FILE, NO_FILE}, DIR_AS_FILE};
     static const StateDef linked = {1, 1, {{0x11, OBJ_RECORD_A, "", 0600}, NO_FILE}, DIR_LINKED};
+    static const StateDef da_by_link = {1, 1, {{0x11, OBJ_RECORD_A, "", 0600}, NO_FILE}, DIR_BY_LINK};
+    /* The name of the record is not a file. The bytes are not used, and a link has no mode here. */
+    static const StateDef no_target = {1, 1, {{0x11, OBJ_RECORD_A, "", 0, 0, AS_LINK_ABSENT}, NO_FILE}};
+    static const StateDef as_dir = {1, 1, {{0x11, OBJ_RECORD_A, "", 0700, 0, AS_DIR}, NO_FILE}};
+    static const StateDef as_fifo = {1, 1, {{0x11, OBJ_RECORD_A, "", 0600, 0, AS_FIFO}, NO_FILE}};
     switch (s) {
     case ST_ABSENT: return &absent;
     case ST_D0: return &d0;
@@ -104,6 +111,10 @@ static const StateDef *state_of(DirState s)
     case ST_DIR_CLOSED: return &dir_closed;
     case ST_DIR_FILE: return &dir_file;
     case ST_A_LINKED: return &linked;
+    case ST_DA_BY_LINK: return &da_by_link;
+    case ST_A_NO_TARGET: return &no_target;
+    case ST_A_AS_DIR: return &as_dir;
+    case ST_A_AS_FIFO: return &as_fifo;
     }
     return NULL;
 }
@@ -285,13 +296,28 @@ static const Case case_table[] = {
     ROW_X("U12", "", OBJ_B, "", 806, ST_ABSENT, "SESSION_RECORD"),
     ROW_X("U12", "b", OBJ_B, "", 806, ST_DIR_CLOSED, "SESSION_RECORD"),
     ROW_X("U12", "c", OBJ_B, "", 806, ST_DIR_FILE, "SESSION_RECORD"),
-    /* Step 5 opens DIR for a statement with no link too. Until U5 a DIR that opens
-       gives SESSION_RECORD too, so s12-session-witness-test checks that step. */
+    /* Step 5 opens DIR for a statement with no link too. If a DIR that does not
+       open counts as empty, the false proof gives SESSION_PROOF. */
     ROW_X("U12", "d", OBJ_A, "", 662, ST_ABSENT, "SESSION_RECORD"),
     ROW_X("U12", "e", OBJ_A, "", 662, ST_DIR_CLOSED, "SESSION_RECORD"),
     ROW_X("U12", "f", OBJ_A, "", 662, ST_DIR_FILE, "SESSION_RECORD"),
     ROW_X("U14", "", OBJ_A, "", 662, ST_A_MAGIC, "SESSION_RECORD"),
     ROW_X("U15", "", OBJ_A, "", 662, ST_A_CLOSED, "SESSION_RECORD"),
+    /* U16 and U17 are not in the case files. In U16 step 6 reads the record. A name
+       that is there does not make a replay, and a link with an absent target is not
+       an absent record. */
+    ROW_X("U16", "a", OBJ_A, "", 662, ST_A_SHORT, "SESSION_RECORD"),
+    ROW_X("U16", "b", OBJ_A, "", 662, ST_A_LONG, "SESSION_RECORD"),
+    ROW_X("U16", "c", OBJ_A, "", 662, ST_A_DAMAGED, "SESSION_RECORD"),
+    ROW_X("U16", "d", OBJ_A, "", 662, ST_DA_BY_LINK, "SESSION_REPLAY"),
+    ROW_X("U16", "e", OBJ_A, "", 662, ST_A_LINKED, "SESSION_RECORD"),
+    ROW_X("U16", "f", OBJ_A, "", 662, ST_A_NO_TARGET, "SESSION_RECORD"),
+    ROW_X("U16", "g", OBJ_A, "", 662, ST_A_AS_DIR, "SESSION_RECORD"),
+    ROW_X("U16", "h", OBJ_A, "", 662, ST_A_AS_FIFO, "SESSION_RECORD"),
+    /* Step 5 reads the record of a maker. The link of slot 1 is wrong, as in L14 g. */
+    ROW_X("U17", "a", OBJ_B, "SET 770 4 01000000 -> 00000000", 806, ST_A_NO_TARGET, "SESSION_RECORD"),
+    ROW_X("U17", "b", OBJ_B, "SET 770 4 01000000 -> 00000000", 806, ST_A_AS_DIR, "SESSION_RECORD"),
+    ROW_X("U17", "c", OBJ_B, "SET 770 4 01000000 -> 00000000", 806, ST_A_AS_FIFO, "SESSION_RECORD"),
 };
 
 /* State NEEDS-REAL. These cases do not run, and they are never passed. The
@@ -313,16 +339,18 @@ static const OpenCase needs_real[] = {
     {"P14", "A-R, @PROOF(A-R), @AIR"},
     {"P15", "A-R, @PROOF(A-R), @AIR"},
     {"O05", "@AIR(S9 statement of X)"},
-    {"U01", "A-R, @PROOF(A-R), record of A-R"},
-    {"U03", "A-R, @PROOF(A-R), record of A-R"},
+    {"U01", "A-R, @PROOF(A-R), record of A-R: row C2 of s12-verify-test"},
+    {"U03", "A-R, @PROOF(A-R), record of A-R: row C6 of s12-verify-test"},
     {"U04", "A-R, @PROOF(A-R), record of A-R, @AIR"},
-    {"U05", "A-R, @PROOF(A-R), a stop between steps 6 and 8"},
-    {"U06", "A-R, @PROOF(A-R), record of A-R"},
-    {"U08", "A-R, @PROOF(A-R), an interrupt before item 2"},
-    {"U09", "A-R, @PROOF(A-R), an interrupt after item 2"},
+    {"U05", "A-R, @PROOF(A-R), a stop between steps 6 and 8: "
+            "row C5 of s12-verify-test starts two processes with no such stop"},
+    {"U06", "A-R, @PROOF(A-R), record of A-R: row C2 of s12-verify-test"},
+    {"U08", "A-R, @PROOF(A-R), an interrupt before item 2: row C8 of s12-verify-test"},
+    {"U09", "A-R, @PROOF(A-R), an interrupt after item 2: "
+            "rows V7 c and V7 d of s12-session-witness-test, with no real proof"},
     {"U10", "A-R, @PROOF(A-R), @AIR"},
-    {"U11", "A-R, @PROOF(A-R)"},
-    {"U13", "A-R, @PROOF(A-R)"},
+    {"U11", "A-R, @PROOF(A-R): row C1 of s12-verify-test"},
+    {"U13", "A-R, @PROOF(A-R): row C4 of s12-verify-test"},
 };
 
 enum {
