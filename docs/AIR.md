@@ -49,7 +49,8 @@ padded row count after the whole declaration checks. It supplies
 no proof, law or test count. Recheck the circuit on replay and on
 updates. The API and host command require the checked plan and
 a private witness to make a proof. S12 owns durable proof files,
-session links, replay rejection, aggregation, MCP and HTTP.
+session links, replay rejection, aggregation, MCP and HTTP. The MCP
+tool `verify` is built. Aggregation and the HTTP route are not built.
 
 ## Encodings
 

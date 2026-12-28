@@ -1387,8 +1387,10 @@ int main(int argc, char **argv)
         argv += 2;
         argc -= 2;
     }
-    /* Only the form of verify with two files takes a record directory. */
+    /* Only the server and the form of verify with two files take a record directory. */
     if (argc >= 2 && !strcmp(argv[1], "--record")) {
+        if (argc == 4 && plain_word(argv[2]) && !strcmp(argv[3], "mcp"))
+            return air_verify_mcp(argv[2]);
         if (argc != 6 || !plain_word(argv[2]) || strcmp(argv[3], "verify"))
             return usage();
         record = argv[2];

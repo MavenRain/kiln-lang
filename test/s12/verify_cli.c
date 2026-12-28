@@ -1,11 +1,12 @@
-/* S12 U3b: the command `langc verify PROOF STATEMENT` with a real proof.
-   The run identifier and the blinders are fixed test values. Never use one
+/* S12 U3b: the command `langc verify PROOF STATEMENT` with a real proof, and U6: the
+   same check by the MCP tool of `langc --record DIR mcp`. The run identifier and the blinders are fixed test values. Never use one
    outside this test. Exit 0: all checks passed. Exit 1: a check failed.
    Exit 2: the setup has a fault, and the test has no result. */
 #include "../air_case.h"
 /* An AIR header has a different `fault`. */
 #define fault harness_fault
 #include "harness.h"
+#include <poll.h>
 
 enum {
     ACTIONS = 2,       /* so that there are 2 different tags */
@@ -62,7 +63,8 @@ static char *verify_argv[] = {langc, "verify", proof_path, statement_path, NULL}
 static char *record_argv[] = {
     langc, "--record", record_path, "verify", proof_path, statement_path, NULL
 };
-static Started started[2]; /* the commands of C5 and C8, so that clean can stop them */
+static char *mcp_argv[] = {langc, "--record", record_path, "mcp", NULL};
+static Started started[2]; /* the commands of C5, C8 and X24, so that clean can stop them */
 static unsigned checks, failures;
 
 /* Stop a child that has no wait yet, and its process group. Then wait for it. */
@@ -131,7 +133,7 @@ static int judge(const char *name, int ok)
 
 static void show(const char *what, const Blob *b)
 {
-    int n = b->n > 400 ? 400 : (int)b->n;
+    int n = b->n > 1200 ? 1200 : (int)b->n;     /* two replies of the MCP tool */
     printf("  %s, %u bytes: %.*s\n", what, (unsigned)b->n, n, n ? (const char *)b->p : "");
 }
 
@@ -313,13 +315,19 @@ static void outcome_show(const Outcome *r, int code, const Blob *line)
     show("actual error output", &r->err);
 }
 
-static void reply(const char *name, char **argv, int code, const Blob *line)
+/* IN is a file in home, or NULL for no input. */
+static void reply_to(const char *name, char **argv, const char *in, int code, const Blob *line)
 {
     Outcome r;
-    need(command_run(home, argv, NULL, "run", LIMIT_MS, &r), name);
+    need(command_run(home, argv, in, "run", LIMIT_MS, &r), name);
     if (!judge(name, outcome_good(&r, code, line)))
         outcome_show(&r, code, line);
     outcome_free(&r);
+}
+
+static void reply(const char *name, char **argv, int code, const Blob *line)
+{
+    reply_to(name, argv, NULL, code, line);
 }
 
 static void refused(const char *name, const Blob *x, const Blob *file,
@@ -593,9 +601,41 @@ static long record_used(void)
     return ms;
 }
 
+/* Add one call of the MCP tool with the good statement and a proof file. */
+static void call_add(Blob *out, const char *id, const Blob *file)
+{
+    Blob x = {NULL, 0}, p = {NULL, 0};
+    need(base64_add(&x, &good) && base64_add(&p, file) && call_line(out, id, &x, &p)
+         && text_add(out, "\n"), "call");
+    blob_free(&x);
+    blob_free(&p);
+}
+
+/* Add the MCP reply for the LINE of the command. Without its LF the line is the structured
+   content, and it is the text item as a JSON string. */
+static void result_add(Blob *out, const char *id, const Blob *line, int refusal)
+{
+    size_t i, n = line->n - 1;
+    int ok = text_add(out, "{\"jsonrpc\":\"2.0\",\"id\":") && text_add(out, id)
+        && text_add(out, ",\"result\":{\"resultType\":\"complete\","
+                         "\"content\":[{\"type\":\"text\",\"text\":\"");
+    for (i = 0; ok && i < n; ++i)
+        ok = (line->p[i] != '"' || text_add(out, "\\")) && blob_add(out, line->p + i, 1);
+    need(ok && text_add(out, "\"}],\"structuredContent\":") && blob_add(out, line->p, n)
+         && text_add(out, refusal ? ",\"isError\":true}}\n" : ",\"isError\":false}}\n"), "result");
+}
+
+/* One MCP process gets the calls in IN and then the end of its input. */
+static void reply_by_mcp(const char *name, const Blob *in, const Blob *want)
+{
+    put("input", in);
+    reply_to(name, mcp_argv, "input", 0, want);
+}
+
+/* C4 and M03 */
 static void false_proof(void)
 {
-    Blob p = {NULL, 0}, file = {NULL, 0}, line = {NULL, 0};
+    Blob p = {NULL, 0}, file = {NULL, 0}, line = {NULL, 0}, in = {NULL, 0}, want = {NULL, 0};
     copy_of(&proof, &p);
     p.p[p.n/2] ^= 1;
     proof_file(&file, &good, p.p, p.n);
@@ -604,24 +644,30 @@ static void false_proof(void)
     put("proof", &file);
     reply("C4 one changed bit in the proof", record_argv, 1, &line);
     dir_holds("C4 a false proof makes no record", NULL);
+    call_add(&in, "3", &file);
+    result_add(&want, "3", &line, 1);
+    reply_by_mcp("M03 the same proof by MCP", &in, &want);
+    dir_holds("M03 a false proof by MCP makes no record", NULL);
     good_files();
     reply("C4 the good proof after the false one", record_argv, 0, &first_use);
     dir_holds("C4 DIR has only the record", &record);
     blob_free(&p);
     blob_free(&file);
     blob_free(&line);
+    blob_free(&in);
+    blob_free(&want);
 }
 
 /* C is a place in `started`. It gets a pid only after a good fork, because clean
-   sends a signal to that pid. */
-static void command_start(Started *c, const char *out, const char *err)
+   sends a signal to that pid. IN is as in command_child. */
+static void command_start(Started *c, char **argv, const char *in, const char *out, const char *err)
 {
     pid_t pid;
     clock_gettime(CLOCK_MONOTONIC, &c->from);
     pid = fork();
     need(pid >= 0 || setup_fault("cannot fork", out), "start");
     if (!pid)
-        command_child(home, record_argv, NULL, out, err);
+        command_child(home, argv, in, out, err);
     c->pid = pid;
     c->out = out;
     c->err = err;
@@ -658,7 +704,7 @@ static int command_running(Started *c, Outcome *r)
     return 0;
 }
 
-/* Poll both children on each pass. In C8, signal the one child after stop_ms.
+/* Poll both children on each pass. In C8 and X24, signal the one child after stop_ms.
    Count only time from the signal to the last poll that saw it running. */
 static long command_end(long stop_ms, Outcome *first, Outcome *second)
 {
@@ -689,8 +735,8 @@ static void two_processes(void)
     Outcome a, b;
     int ok;
     record_new();
-    command_start(&started[0], "run.out", "run.err");
-    command_start(&started[1], "two.out", "two.err");
+    command_start(&started[0], record_argv, NULL, "run.out", "run.err");
+    command_start(&started[1], record_argv, NULL, "two.out", "two.err");
     command_end(-1, &a, &b);
     ok = (outcome_good(&a, 0, &first_use) && outcome_good(&b, 1, &replay))
       || (outcome_good(&b, 0, &first_use) && outcome_good(&a, 1, &replay));
@@ -740,7 +786,7 @@ static void interrupted(long ms)
     int full, stopped, linked, late = 1, ok = 0;
     for (i = 0; late && i < STOP_TRIES; ++i) {
         record_new();
-        command_start(&started[0], "run.out", "run.err");
+        command_start(&started[0], record_argv, NULL, "run.out", "run.err");
         ran = command_end(delay, &r, NULL);
         full = outcome_good(&r, 0, &first_use);
         stopped = outcome_good(&r, 130, &nothing);
@@ -768,6 +814,112 @@ static void interrupted(long ms)
     dir_holds("C8 DIR has only the record", &record);
 }
 
+/* M01 and M02. Two calls with the real proof do not fit in a Blob. So the second call of the
+   first process has a false proof of one byte: step 6 refuses it before the check of step 7. */
+static void used_by_mcp(const Blob *file)
+{
+    Blob stub = {NULL, 0}, in = {NULL, 0}, want = {NULL, 0};
+    record_new();
+    need(wrap_proof(&good, &stub), "proof file");
+    call_add(&in, "1", file);
+    call_add(&in, "2", &stub);
+    result_add(&want, "1", &first_use, 0);
+    result_add(&want, "2", &replay, 1);
+    reply_by_mcp("M01 and M02 the first use and a replay in one MCP process", &in, &want);
+    dir_holds("M01 DIR has only the record", &record);
+    blob_free(&in);
+    blob_free(&want);
+    call_add(&in, "2", file);
+    result_add(&want, "2", &replay, 1);
+    reply_by_mcp("M02 a replay in a new MCP process", &in, &want);
+    dir_holds("M02 the record is not changed", &record);
+    blob_free(&stub);
+    blob_free(&in);
+    blob_free(&want);
+}
+
+/* The nonblocking writes and the wait for the reply share the command's time limit. */
+static int pipe_give(int fd, const Blob *b, const struct timespec *from)
+{
+    struct pollfd one = {fd, POLLOUT, 0};
+    size_t done = 0;
+    void (*previous)(int) = signal(SIGPIPE, SIG_IGN);
+    if (previous == SIG_ERR)
+        return 0;
+    while (done < b->n) {
+        long left = LIMIT_MS - elapsed_ms(from);
+        int ready;
+        ssize_t k;
+        if (left <= 0)
+            break;
+        ready = poll(&one, 1, (int)left);
+        if (ready < 0 && errno == EINTR)
+            continue;
+        if (ready <= 0 || !(one.revents & POLLOUT))
+            break;
+        k = write(fd, b->p + done, b->n - done);
+        if (k < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
+            continue;
+        if (k <= 0)
+            break;
+        done += (size_t)k;
+    }
+    return signal(SIGPIPE, previous) != SIG_ERR && done == b->n;
+}
+
+/* The output file has a complete line. The command makes this file after its start. */
+static int line_there(const char *name)
+{
+    char last = 0;
+    int fd = openat(home, name, O_RDONLY | O_CLOEXEC);
+    int ok = fd >= 0 && lseek(fd, -1, SEEK_END) >= 0 && read(fd, &last, 1) == 1 && last == '\n';
+    if (fd >= 0)
+        close(fd);
+    return ok;
+}
+
+/* X24. The input stays open after the call, so the server waits for the next line. */
+static void interrupted_by_mcp(const Blob *file)
+{
+    struct timespec nap = {0, 2000000};
+    Blob in = {NULL, 0}, want = {NULL, 0};
+    Outcome r;
+    char name[32];
+    int end[2], sent;
+    record_new();
+    call_add(&in, "1", file);
+    result_add(&want, "1", &first_use, 0);
+    need((!pipe(end) && fcntl(end[0], F_SETFD, FD_CLOEXEC) != -1
+          && fcntl(end[1], F_SETFD, FD_CLOEXEC) != -1 && fcntl(end[1], F_SETFL, O_NONBLOCK) != -1)
+         || setup_fault("cannot make", "a pipe"), "pipe");
+    snprintf(name, sizeof(name), "/dev/fd/%d", end[0]); /* command_child opens its input by name */
+    command_start(&started[0], mcp_argv, name, "run.out", "run.err");
+    close(end[0]);
+    sent = pipe_give(end[1], &in, &started[0].from);
+    while (sent && command_running(&started[0], &r) && !line_there("run.out"))
+        nanosleep(&nap, NULL);
+    command_end(0, &r, NULL);
+    close(end[1]);
+    if (!sent)
+        printf("  X24 could not send the full request\n");
+    if (!judge("X24 SIGINT after the MCP reply gives exit 130 and no more output",
+               sent && outcome_good(&r, 130, &want)))
+        outcome_show(&r, 130, &want);
+    dir_holds("X24 DIR has only the record", &record);
+    outcome_free(&r);
+    blob_free(&in);
+    blob_free(&want);
+}
+
+static void by_mcp(void)
+{
+    Blob file = {NULL, 0};
+    proof_file(&file, &good, proof.p, proof.n);
+    used_by_mcp(&file);
+    interrupted_by_mcp(&file);
+    blob_free(&file);
+}
+
 static void with_record(void)
 {
     long ms;
@@ -779,6 +931,7 @@ static void with_record(void)
     two_processes();
     record_faults();
     interrupted(ms);
+    by_mcp();
     blob_free(&first_use);
     blob_free(&replay);
     blob_free(&record);

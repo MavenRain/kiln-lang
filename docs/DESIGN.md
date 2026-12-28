@@ -406,8 +406,9 @@ Chosen by the owner on 2026-12-21:
   DIR, and it writes a record of each session that it accepts.
   S12 compares the cost of recursive aggregation with one session
   proof per run with links by commitment.
-- `langc verify PROOF STATEMENT` is C99. The same check is an MCP tool
-  and an HTTP route.
+- `langc verify PROOF STATEMENT` is C99. With `--record DIR` the same
+  check is the MCP tool `verify` of `langc --record DIR mcp`. The HTTP
+  route is not built.
 
 ## 9. Modules and imports (R7)
 
@@ -468,9 +469,10 @@ query rows, limits and rules for reuse and rollback.
   discovered headers; g3 an edit, then `dry-run` and `explain`; g4 a
   diamond graph with k = 2 and a duplicate rule; g5 a law about a plan
   and the proof of a run.
-- `langc mcp`, in C99 built by TinyCC, serves stdio tools: `check`,
-  `check_json`, `fmt`, the queries, `plan`, `dry_run`, `explain` and
-  `verify`.
+- `langc --record DIR mcp`, in C99 built by TinyCC, serves tools on
+  stdio. S12 has the tool `verify`. S17 adds `check`, `check_json`,
+  `fmt`, the queries, `plan`, `dry_run` and `explain`. The tools of S17
+  are not built.
 - AGENTS.md, and a README table that says when to use Kiln.
 - `docs/TOKENS.md` compares token counts for the same builds in Kiln,
   Python and Rust, with a Makefile as a baseline and one fixed

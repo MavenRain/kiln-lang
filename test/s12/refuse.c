@@ -1,6 +1,6 @@
 /* Run the hand-written refusal cases R1 to R5 of the session contract
-   against the command. Each part of a case has its own new directory. The
-   tables are in cases.h and the edit notation is in edit.h. */
+   against the command and the MCP tool. Each part of a case has its own new
+   directory. The tables are in cases.h and the edit notation is in edit.h. */
 #define _XOPEN_SOURCE 700
 #define _DARWIN_C_SOURCE
 #include "harness.h"
@@ -10,6 +10,8 @@
 
 enum { LIMIT_MS = 20000, S9_AT = 48, S9_SIZE = 510, SYMBOLS = 3, GROUPS = 5 };
 enum { D_S9_SIZE = 784, RULE_SIZE = 137 };
+/* A fault shows this many bytes of a stream. An MCP reply to a refusal is shorter. */
+enum { SHOWN = 480 };
 /* The name of a record, ".target" and the end of the text. */
 enum { TARGET_SIZE = 64 + 7 + 1 };
 
@@ -34,6 +36,7 @@ static Symbol symbol[SYMBOLS] = {{"@H(A)", {0}}, {"@H(B)", {0}}, {"@T(44*32,b0*3
 static const Symbols known = {symbol, SYMBOLS};
 static char langc[S12_PATH];
 static char workspace[S12_PATH];
+static unsigned by_mcp; /* the parts that had a reply of the MCP tool too */
 
 static Group group[GROUPS] = {
     {"R1 statement", "FS", 0, 0, 0}, {"R2 proof file", "P", 0, 0, 0}, {"R3 order", "O", 0, 0, 0},
@@ -346,12 +349,12 @@ static void show(const Blob *b)
 {
     size_t i;
     printf("%lu bytes \"", (unsigned long)b->n);
-    for (i = 0; i < b->n && i < 160; ++i)
+    for (i = 0; i < b->n && i < SHOWN; ++i)
         if (b->p[i] >= 32 && b->p[i] < 127)
             putchar(b->p[i]);
         else
             printf("\\x%02x", b->p[i]);
-    printf("\"%s", b->n > 160 ? " and more" : "");
+    printf("\"%s", b->n > SHOWN ? " and more" : "");
 }
 
 static int stream_same(const char *label, const char *what, const Blob *got, const Blob *want)
@@ -477,16 +480,71 @@ static int state_same(const char *label, const char *record, const Bench *b)
     return ok;
 }
 
-/* Check all four results. One wrong result does not hide the next one. */
-static int judge(const char *label, const char *record, const Bench *b, const Outcome *r)
+static int exit_is(const char *label, const Outcome *r, int want)
 {
-    int ok = !r->late && !r->signal && r->code == 1;
     if (r->late)
         printf("FAIL %s: no exit in %d ms\n", label, LIMIT_MS);
     else if (r->signal)
-        printf("FAIL %s: signal %d, want exit 1\n", label, r->signal);
-    else if (r->code != 1)
-        printf("FAIL %s: exit %d, want 1\n", label, r->code);
+        printf("FAIL %s: signal %d, want exit %d\n", label, r->signal, want);
+    else if (r->code != want)
+        printf("FAIL %s: exit %d, want %d\n", label, r->code, want);
+    return !r->late && !r->signal && r->code == want;
+}
+
+/* The MCP reply for a refusal. LINE is the line of the command. Without its LF it is
+   the structured content, and it is the text item as a JSON string. */
+static int mcp_reply(Blob *out, const Blob *line)
+{
+    size_t i, n = line->n ? line->n - 1 : 0;
+    int ok = text_add(out, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"resultType\":\"complete\","
+                           "\"content\":[{\"type\":\"text\",\"text\":\"");
+    for (i = 0; ok && i < n; ++i)
+        ok = (line->p[i] != '"' || text_add(out, "\\")) && blob_add(out, line->p + i, 1);
+    return ok && text_add(out, "\"}],\"structuredContent\":") && blob_add(out, line->p, n)
+        && text_add(out, ",\"isError\":true}}\n");
+}
+
+/* Row X37: the MCP tool gets the bytes of the two files and gives the LINE of the command.
+   `judge` then tests this line, and DIR after the two runs. The server always has a DIR and
+   opens it in step 5. So a link that is unknown with no DIR gets an empty one. */
+static int same_by_mcp(int dir, const char *where, const Case *c, const char *label,
+                       const Bench *b, const Blob *line)
+{
+    int ok, empty = c->form == PLAIN && !strcmp(c->code, "SESSION_LINK_UNKNOWN");
+    char title[48], record[S12_PATH];
+    char *argv[] = {langc, "--record", record, "mcp", NULL};
+    Blob x = {NULL, 0}, proof = {NULL, 0}, call = {NULL, 0}, want = {NULL, 0};
+    Outcome r;
+    memset(&r, 0, sizeof(r));
+    snprintf(title, sizeof(title), "%s by MCP", label);
+    ok = path_join(record, sizeof(record), where, empty ? "empty" : "record")
+        && (!empty || !mkdirat(dir, "empty", 0700) ? 1 : setup_fault("cannot make", "empty"))
+        && base64_add(&x, &b->x) && base64_add(&proof, &b->proof)
+        && (c->form == EXCHANGED ? call_line(&call, "1", &proof, &x) : call_line(&call, "1", &x, &proof))
+        && text_add(&call, "\n") && file_make(dir, "call", &call, 0600) && mcp_reply(&want, line)
+        && command_run(dir, argv, "call", label, LIMIT_MS, &r);
+    if (ok) {
+        ++by_mcp;
+        ok = exit_is(title, &r, 0);
+        ok = stream_same(title, "stdout", &r.out, &want) && ok;
+        ok = stream_same(title, "stderr", &r.err, &b->none) && ok;
+    }
+    if (!entry_remove(dir, "call") || (empty && !entry_remove(dir, "empty"))) {
+        printf("FAIL %s: cannot remove the input or the empty DIR\n", title);
+        ok = 0;
+    }
+    outcome_free(&r);
+    blob_free(&x);
+    blob_free(&proof);
+    blob_free(&call);
+    blob_free(&want);
+    return ok;
+}
+
+/* Check all four results. One wrong result does not hide the next one. */
+static int judge(const char *label, const char *record, const Bench *b, const Outcome *r)
+{
+    int ok = exit_is(label, r, 1);
     ok = stream_same(label, "stdout", &r->out, &b->want) && ok;
     ok = stream_same(label, "stderr", &r->err, &b->none) && ok;
     return state_same(label, record, b) && ok;
@@ -553,8 +611,10 @@ static int run_part(int home, const Case *c)
     ready = dir >= 0 && make_bytes(c, &b) && place(dir, where, "statement", &b.x, c->statement)
         && place(dir, where, "proof", &b.proof, c->proof) && place_state(dir, record, c, &b)
         && launch(dir, where, c, label, &r);
-    if (ready)
-        ok = judge(label, record, &b, &r);
+    if (ready) {
+        ok = !strcmp(c->code, "SESSION_FILE") || same_by_mcp(dir, where, c, label, &b, &r.out);
+        ok = judge(label, record, &b, &r) && ok;
+    }
     if (!ready || fault[0])
         printf("SETUP %s: %s\n", label, fault[0] ? fault : "cannot open the case directory");
     if (plan_fault[c->base])
@@ -636,6 +696,7 @@ int main(int argc, char **argv)
         failed += group[i].failed;
         open_cases += group[i].open;
     }
+    printf("X37: %u parts by MCP too\n", by_mcp);
     printf("s12 refuse: %u checks, %u failed, %u need a real proof\n", ran, failed, open_cases);
     return failed || open_cases ? 1 : 0;
 }

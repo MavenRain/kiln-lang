@@ -79,6 +79,8 @@ AirError air_verify(const AirStatement *s, const AirInitial *first,
 int air_verify_input(const char *root);
 /* The session form of verify, in runproof.c. record can be NULL. */
 int air_verify_files(const char *proof, const char *statement, const char *record);
+/* The MCP server, in runproof.c. */
+int air_verify_mcp(const char *record);
 int air_prove_input(const BuildGraph *graph);
 
 #endif

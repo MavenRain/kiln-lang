@@ -167,6 +167,47 @@ static int wrap_proof(const Blob *x, Blob *out)
         && blob_add(out, tail, sizeof(tail));
 }
 
+static int text_add(Blob *b, const char *text)
+{
+    return blob_add(b, text, strlen(text));
+}
+
+/* Add the base64 of some bytes: the standard alphabet, with padding. */
+static int base64_add(Blob *out, const Blob *b)
+{
+    static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t i;
+    if (b->n > S12_FILE_CAP || !blob_grow(out, (b->n + 2)/3*4))
+        return 0;
+    for (i = 0; i < b->n; i += 3) {
+        size_t left = b->n - i;
+        unsigned word = (unsigned)b->p[i] << 16 | (left > 1 ? (unsigned)b->p[i + 1] << 8 : 0)
+                      | (left > 2 ? b->p[i + 2] : 0);
+        unsigned char *q = out->p + out->n;
+        q[0] = (unsigned char)digits[word >> 18];
+        q[1] = (unsigned char)digits[word >> 12 & 63];
+        q[2] = (unsigned char)(left > 1 ? digits[word >> 6 & 63] : '=');
+        q[3] = (unsigned char)(left > 2 ? digits[word & 63] : '=');
+        out->n += 4;
+    }
+    return 1;
+}
+
+/* The members of `_meta` in a request of version 2026-07-28. */
+#define MCP_META "\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"," \
+                 "\"io.modelcontextprotocol/clientCapabilities\":{}"
+
+/* Add one call of the MCP tool `verify`, with no LF. The id is a JSON token. The
+   statement and the proof are the texts between the quotes. */
+static int call_line(Blob *out, const char *id, const Blob *statement, const Blob *proof)
+{
+    return text_add(out, "{\"jsonrpc\":\"2.0\",\"id\":") && text_add(out, id)
+        && text_add(out, ",\"method\":\"tools/call\",\"params\":{\"_meta\":{" MCP_META "},"
+                         "\"name\":\"verify\",\"arguments\":{\"statement\":\"")
+        && blob_add(out, statement->p, statement->n) && text_add(out, "\",\"proof\":\"")
+        && blob_add(out, proof->p, proof->n) && text_add(out, "\"}}}");
+}
+
 /* The reply line of a refusal. Without a detail the field is null. */
 static int refusal_line(Blob *out, const char *code, const char *detail)
 {

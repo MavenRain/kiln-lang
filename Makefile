@@ -318,6 +318,14 @@ $(BUILD)/s12-session-exit-test: test/s12/session_exit.c test/files.h $(SOURCES) 
 s12-session-exit-test: $(BUILD)/s12-session-exit-test
 	$(BUILD)/s12-session-exit-test "$(S6_WORK)"
 
+# The MCP command, with no real proof. The test has the text of command.c and runproof.c. The target check runs it.
+$(BUILD)/s12-mcp-test: test/s12/mcp.c $(S12_HARNESS) $(SOURCES) $(HEADERS) Makefile | $(BUILD)/.dir
+	$(TCC) $(CFLAGS) -Dmain=kiln_main -o $@ $< src/main.c $(filter-out src/command.c src/runproof.c,$(CORE)) -lsqlite3
+
+.PHONY: s12-mcp-test
+s12-mcp-test: build $(BUILD)/s12-mcp-test
+	$(BUILD)/s12-mcp-test "$(BUILD)"
+
 $(BUILD)/air-live: test/air_live.c test/files.h test/domain.h test/observe.h $(SOURCES) $(HEADERS) Makefile | $(BUILD)/.dir
 	$(TCC) $(CFLAGS) -o $@ test/air_live.c $(CORE) -lsqlite3
 
@@ -440,7 +448,7 @@ s11-tools: build $(BUILD)/real-test
 	    "$(abspath $(BUILD)/real-test)" "$(abspath $(LANGC))" "$(S11_NINJA)" "$(S11_GMAKE)" \
 	    "$(S11_MAKE)" "$(S11_NIX)" "$$work/run"
 
-check: s11-check
+check: s11-check s12-mcp-test
 
 clean:
 	rm -rf $(BUILD)

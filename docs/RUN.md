@@ -436,4 +436,5 @@ cuts stay in the file and worker tests. Preserve both B12 and B13
 counterexamples. [S12](SESSION.md#state-of-the-code) has links for
 hits. `langc --record DIR verify PROOF STATEMENT` writes a use record
 for each session that it accepts. It refuses a second use of the run
-identifier.
+identifier. The tool `verify` of `langc --record DIR mcp` does the same
+check and writes the same record.

@@ -336,7 +336,9 @@ one accepted reply. There is one exception. After a loss of power on
 macOS a record can be gone, and then its identifier can be accepted
 again. See the [state of the code](docs/SESSION.md#state-of-the-code).
 Without `--record` the command refuses a statement with links, and it
-cannot find a replay.
+cannot find a replay. The command `langc --record DIR mcp` serves the same
+check as the tool `verify` of an [MCP server](docs/SESSION.md#mcp) on
+stdio. The HTTP route is not built.
 S10 covers the native runner and its C99 source. The S10 checks use a
 macOS arm64 host with TinyCC. Linux x86_64 and Linux aarch64 are
 [not tested](docs/NATIVE.md#9-platforms-and-open-linux-evidence).

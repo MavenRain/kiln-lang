@@ -5,6 +5,7 @@
    session line of build --session. */
 #define _POSIX_C_SOURCE 200809L
 #include "air_internal.h"
+#include "database.h"
 #include "runtime.h"
 
 #include <dirent.h>
@@ -21,7 +22,8 @@ enum {
     SV_LINK_BYTES = 72,
     SV_RECORD_BYTES = 392,
     SV_STATEMENT_CAP = 88 + AIR_PUBLIC_CAP + (32 + SV_LINK_BYTES)*BUILD_SLOTS,
-    SV_PROOF_CAP = 48 + AIR_PROOF_CAP
+    SV_PROOF_CAP = 48 + AIR_PROOF_CAP,
+    SV_REPLY_BYTES = 320 /* the longest reply has 228 bytes and its zero byte */
 };
 
 typedef enum {
@@ -524,17 +526,47 @@ static SvCode check_pair(const SvProof *p, const SvStatement *s, const char *rec
     return e;
 }
 
-static SvCode check_files(SvWork *w, const char *proof, const char *statement,
-                          const char *record, volatile sig_atomic_t *stop)
+/* Steps 2 to 8 on the bytes in W. */
+static SvCode check_bytes(SvWork *w, const char *record, volatile sig_atomic_t *stop)
 {
-    SvCode e;
-    if (!read_file(statement, SV_STATEMENT_CAP, &w->statement_file) ||
-        !read_file(proof, SV_PROOF_CAP, &w->proof_file))
-        return SV_FILE;
-    e = read_statement(&w->statement_file, &w->statement, &w->detail);
+    SvCode e = read_statement(&w->statement_file, &w->statement, &w->detail);
     if (!e)
         e = read_proof(&w->proof_file, &w->proof);
     return e ? e : check_pair(&w->proof, &w->statement, record, stop, &w->detail);
+}
+
+static SvCode check_files(SvWork *w, const char *proof, const char *statement,
+                          const char *record, volatile sig_atomic_t *stop)
+{
+    if (!read_file(statement, SV_STATEMENT_CAP, &w->statement_file) ||
+        !read_file(proof, SV_PROOF_CAP, &w->proof_file))
+        return SV_FILE;
+    return check_bytes(w, record, stop);
+}
+
+/* The kiln-verify-v1 object with no LF. S is read only for SV_OK. With no record
+   directory no replay can be found. Step 5 refuses each link then, so the count is 0. */
+static void reply_text(SvCode code, AirError detail, const SvStatement *s, const char *record,
+                       char out[SV_REPLY_BYTES])
+{
+    const char *quote = detail ? "\"" : "";
+    Digest run, session;
+    unsigned i, links = 0;
+    if (code) {
+        snprintf(out, SV_REPLY_BYTES,
+                 "{\"schema\":\"kiln-verify-v1\",\"result\":\"Refused\",\"code\":\"%s\","
+                 "\"detail\":%s%s%s}", code_text(code), quote,
+                 detail ? air_error(detail) : "null", quote);
+        return;
+    }
+    for (i = 0; i < BUILD_SLOTS; ++i)
+        links += s->linked >> i & 1;
+    air_hex(s->run, &run);
+    air_hex(s->digest.digest, &session);
+    snprintf(out, SV_REPLY_BYTES,
+             "{\"schema\":\"kiln-verify-v1\",\"result\":\"Accepted\",\"run\":\"%s\","
+             "\"session\":\"%s\",\"record\":\"%s\",\"links\":%u}",
+             run.hex, session.hex, record ? "FirstUse" : "Unchecked", links);
 }
 
 /* A reply that cannot be written is not an answer. */
@@ -543,29 +575,13 @@ static int written(int status)
     return fflush(stdout) || ferror(stdout) ? 2 : status;
 }
 
-static int refused(SvCode code, AirError detail)
+/* The reply line of the command, and its exit. The line is one call of printf. */
+static int put_line(SvCode code, AirError detail, const SvStatement *s, const char *record)
 {
-    const char *quote = detail ? "\"" : "";
-    printf("{\"schema\":\"kiln-verify-v1\",\"result\":\"Refused\",\"code\":\"%s\","
-           "\"detail\":%s%s%s}\n", code_text(code), quote,
-           detail ? air_error(detail) : "null", quote);
-    return written(1);
-}
-
-/* With no record directory no replay can be found. Step 5 refuses each link then, so
-   the count is 0. */
-static int accepted(const SvStatement *s, const char *record)
-{
-    Digest run, session;
-    unsigned i, links = 0;
-    for (i = 0; i < BUILD_SLOTS; ++i)
-        links += s->linked >> i & 1;
-    air_hex(s->run, &run);
-    air_hex(s->digest.digest, &session);
-    printf("{\"schema\":\"kiln-verify-v1\",\"result\":\"Accepted\",\"run\":\"%s\","
-           "\"session\":\"%s\",\"record\":\"%s\",\"links\":%u}\n",
-           run.hex, session.hex, record ? "FirstUse" : "Unchecked", links);
-    return written(0);
+    char text[SV_REPLY_BYTES];
+    reply_text(code, detail, s, record, text);
+    printf("%s\n", text);
+    return written(code ? 1 : 0);
 }
 
 /* An interrupt before the reply gives no output and the exit 130, also in place of
@@ -580,16 +596,322 @@ int air_verify_files(const char *proof, const char *statement, const char *recor
     int status = 130;
     if (!w || !file_begin(&inv)) {
         free(w);
-        return refused(SV_FILE, AIR_OK);
+        return put_line(SV_FILE, AIR_OK, NULL, record);
     }
     e = check_files(w, proof, statement, record, inv.options.stop);
     reply_begin(NULL);
     if (!*inv.options.stop)
-        status = e ? refused(e, w->detail) : accepted(&w->statement, record);
+        status = put_line(e, w->detail, &w->statement, record);
     free(w->statement_file.p);
     free(w->proof_file.p);
     free(w);
     return file_end(status);
+}
+
+enum {
+    /* the two files in base64, and 65536 bytes for the rest */
+    MCP_LINE_CAP = 4*((SV_PROOF_CAP + 2)/3) + 4*((SV_STATEMENT_CAP + 2)/3) + 65536
+};
+
+/* The one version that a request can have in `_meta`. */
+static const char mcp_version[] = "2026-07-28";
+
+/* The first two words of `langc --version`. */
+static const char server_info[] = "{\"name\":\"kiln-lang\",\"version\":\"0.0.0\"}";
+
+static const char verify_tool[] =
+    "{\"name\":\"verify\",\"description\":\"Check the proof of a kiln-lang session against its "
+    "statement. Each argument is a string with the base64 of a file. Write the base64 with no "
+    "JSON escapes.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{"
+    "\"statement\":{\"type\":\"string\"},\"proof\":{\"type\":\"string\"}},"
+    "\"required\":[\"statement\",\"proof\"],\"additionalProperties\":false},"
+    "\"annotations\":{\"destructiveHint\":false,\"openWorldHint\":false}}";
+
+static const char wrong_arguments[] =
+    "verify takes two arguments, statement and proof. Each one is a string with the base64 of a "
+    "file. No other argument is permitted.";
+
+/* The reply to one line. The kinds from MCP_PARSE to MCP_VERSION are errors. */
+typedef enum {
+    MCP_NONE, MCP_PARSE, MCP_REQUEST, MCP_METHOD, MCP_PARAMS, MCP_MEMORY, MCP_VERSION,
+    MCP_PING, MCP_INITIALIZE, MCP_DISCOVER, MCP_LIST, MCP_ARGUMENTS, MCP_VERDICT
+} McpKind;
+
+/* The slices are parts of the line. */
+typedef struct {
+    McpKind kind;
+    JsonSlice id;        /* p is NULL for the id null */
+    JsonSlice text;      /* the version of the client, for MCP_VERSION */
+    const char *version; /* for MCP_INITIALIZE */
+    int older;           /* 1 for a reply in the older form */
+    SvCode code;         /* for MCP_VERDICT, and the object too */
+    char object[SV_REPLY_BYTES];
+} McpReply;
+
+typedef struct {
+    int older; /* 1 after an accepted `initialize`, for the life of the process */
+    const char *record;
+    volatile sig_atomic_t *stop;
+} McpServer;
+
+enum { RPC_JSONRPC, RPC_METHOD, RPC_ID, RPC_PARAMS, RPC_COUNT };
+
+/* 1 if the token is there and its first byte is in the list. That byte gives the type. */
+static int token_is(const JsonSlice *token, const char *first)
+{
+    return token->p && strchr(first, *token->p);
+}
+
+static int token_text(const JsonSlice *token, const char *ascii)
+{
+    return token->p && json_is(token, ascii);
+}
+
+/* As json_members, but a token that is absent or not an object has no members. */
+static unsigned object_members(const JsonSlice *token, const char *const *names, unsigned count,
+                               JsonSlice *out)
+{
+    memset(out, 0, count*sizeof(*out));
+    return token_is(token, "{") ? json_members(token, names, count, out) : 0;
+}
+
+/* MCP_NONE if the line is one request object. Then its members are in M. */
+static McpKind read_request(const JsonSlice *line, JsonSlice *m)
+{
+    static const char *const names[] = {"jsonrpc", "method", "id", "params"};
+    /* by JsonCode */
+    static const McpKind faults[] = {MCP_NONE, MCP_PARSE, MCP_REQUEST, MCP_MEMORY};
+    JsonSlice value;
+    McpKind fault = faults[json_check(line->p, line->n, &value)];
+    if (fault)
+        return fault;
+    object_members(&value, names, RPC_COUNT, m);
+    return token_text(&m[RPC_JSONRPC], "2.0") && token_is(&m[RPC_METHOD], "\"") &&
+           (!m[RPC_ID].p || token_is(&m[RPC_ID], "\"-0123456789")) &&
+           (!m[RPC_PARAMS].p || token_is(&m[RPC_PARAMS], "{[")) ? MCP_NONE : MCP_REQUEST;
+}
+
+/* The version comes before the capabilities. The server cannot know the necessary fields
+   of a version that it does not have. */
+static McpKind check_version(const JsonSlice *params, JsonSlice *requested)
+{
+    static const char *const meta_name[] = {"_meta"};
+    static const char *const names[] = {
+        "io.modelcontextprotocol/protocolVersion", "io.modelcontextprotocol/clientCapabilities"
+    };
+    JsonSlice meta, field[2];
+    object_members(params, meta_name, 1, &meta);
+    object_members(&meta, names, 2, field);
+    if (!token_is(&field[0], "\""))
+        return MCP_PARAMS;
+    if (!json_is(&field[0], mcp_version)) {
+        *requested = field[0];
+        return MCP_VERSION;
+    }
+    return token_is(&field[1], "{") ? MCP_NONE : MCP_PARAMS;
+}
+
+/* The check of the command line, on the bytes of the two strings. They stay in the line, so
+   only the work is freed. A memory fault is no verdict. */
+static McpKind check_strings(const McpServer *s, JsonSlice *statement, JsonSlice *proof,
+                             McpReply *out)
+{
+    SvWork *w;
+    AirError detail;
+    if (!base64_decode(statement) || !base64_decode(proof)) {
+        out->code = SV_FORMAT;
+        reply_text(out->code, AIR_OK, NULL, s->record, out->object);
+        return MCP_VERDICT;
+    }
+    w = calloc(1, sizeof(*w));
+    if (!w)
+        return MCP_MEMORY;
+    w->statement_file.p = statement->p;
+    w->statement_file.n = statement->n;
+    w->proof_file.p = proof->p;
+    w->proof_file.n = proof->n;
+    out->code = check_bytes(w, s->record, s->stop);
+    detail = w->detail;
+    reply_text(out->code, detail, &w->statement, s->record, out->object);
+    free(w);
+    return detail == AIR_MEMORY ? MCP_MEMORY : MCP_VERDICT;
+}
+
+static McpKind call_tool(const McpServer *s, const JsonSlice *params, McpReply *out)
+{
+    static const char *const names[] = {"name", "arguments"};
+    static const char *const files[] = {"statement", "proof"};
+    JsonSlice field[2], text[2];
+    object_members(params, names, 2, field);
+    if (!token_text(&field[0], "verify") || (field[1].p && !token_is(&field[1], "{")))
+        return MCP_PARAMS;
+    if (object_members(&field[1], files, 2, text) != 2 || !token_is(&text[0], "\"") ||
+        !token_is(&text[1], "\""))
+        return MCP_ARGUMENTS;
+    return check_strings(s, &text[0], &text[1], out);
+}
+
+/* There are two older versions. Each other string gets the later one. If a field is
+   absent or has a wrong type, the older form is not selected. */
+static McpKind select_older(McpServer *s, const JsonSlice *params, const char **version)
+{
+    static const char *const names[] = {"protocolVersion", "capabilities", "clientInfo"};
+    JsonSlice field[3];
+    object_members(params, names, 3, field);
+    if (!token_is(&field[0], "\"") || !token_is(&field[1], "{") || !token_is(&field[2], "{"))
+        return MCP_PARAMS;
+    s->older = 1;
+    *version = json_is(&field[0], "2025-06-18") ? "2025-06-18" : "2025-11-25";
+    return MCP_INITIALIZE;
+}
+
+/* Each form has one method that the other form does not have. */
+static McpKind call_method(const McpServer *s, const JsonSlice *method, const JsonSlice *params,
+                           McpReply *out)
+{
+    static const char *const cursor_name[] = {"cursor"};
+    JsonSlice cursor;
+    if (json_is(method, "tools/call"))
+        return call_tool(s, params, out);
+    if (json_is(method, s->older ? "ping" : "server/discover"))
+        return s->older ? MCP_PING : MCP_DISCOVER;
+    if (!json_is(method, "tools/list"))
+        return MCP_METHOD;
+    object_members(params, cursor_name, 1, &cursor);
+    return cursor.p ? MCP_PARAMS : MCP_LIST;
+}
+
+/* The order of the tests is that of docs/SESSION.md. A request with no id gets no reply.
+   OUT is zero before the call. */
+static void answer(McpServer *s, const JsonSlice *line, McpReply *out)
+{
+    JsonSlice m[RPC_COUNT];
+    out->kind = read_request(line, m);
+    if (out->kind || !m[RPC_ID].p)
+        return;
+    out->id = m[RPC_ID];
+    if (json_is(&m[RPC_METHOD], "initialize")) {
+        out->kind = select_older(s, &m[RPC_PARAMS], &out->version);
+    } else {
+        if (!s->older)
+            out->kind = check_version(&m[RPC_PARAMS], &out->text);
+        if (!out->kind)
+            out->kind = call_method(s, &m[RPC_METHOD], &m[RPC_PARAMS], out);
+    }
+    out->older = s->older;
+}
+
+/* Write the bytes of the client with no change. json_string would change UTF-8. */
+static void put_token(const JsonSlice *token)
+{
+    if (token->p)
+        fwrite(token->p, 1, token->n, stdout);
+    else
+        fputs("null", stdout);
+}
+
+/* The older form has no resultType, ttlMs and cacheScope. The result of `ping` is empty. */
+static void put_result(const McpReply *r)
+{
+    fputs(",\"result\":{", stdout);
+    if (!r->older)
+        fputs("\"resultType\":\"complete\",", stdout);
+    if (!r->older && r->kind < MCP_ARGUMENTS)
+        fputs("\"ttlMs\":0,\"cacheScope\":\"private\",", stdout);
+    if (r->kind == MCP_INITIALIZE)
+        printf("\"protocolVersion\":\"%s\",\"capabilities\":{\"tools\":{}},\"serverInfo\":%s",
+               r->version, server_info);
+    if (r->kind == MCP_DISCOVER)
+        printf("\"supportedVersions\":[\"%s\"],\"capabilities\":{\"tools\":{}},"
+               "\"_meta\":{\"io.modelcontextprotocol/serverInfo\":%s}", mcp_version, server_info);
+    if (r->kind == MCP_LIST)
+        printf("\"tools\":[%s]", verify_tool);
+    if (r->kind >= MCP_ARGUMENTS) {
+        fputs("\"content\":[{\"type\":\"text\",\"text\":", stdout);
+        json_string(r->kind == MCP_VERDICT ? r->object : wrong_arguments);
+        fputs("}]", stdout);
+        if (r->kind == MCP_VERDICT)
+            printf(",\"structuredContent\":%s", r->object);
+        printf(",\"isError\":%s", r->kind == MCP_VERDICT && !r->code ? "false" : "true");
+    }
+    puts("}}");
+}
+
+static void put_reply(const McpReply *r)
+{
+    static const struct { int code; const char *message; } errors[] = { /* by kind */
+        {0, NULL}, {-32700, "Parse error"}, {-32600, "Invalid Request"},
+        {-32601, "Method not found"}, {-32602, "Invalid params"}, {-32603, "Internal error"},
+        {-32022, "Unsupported protocol version"}
+    };
+    if (r->kind == MCP_NONE)
+        return;
+    fputs("{\"jsonrpc\":\"2.0\",\"id\":", stdout);
+    put_token(&r->id);
+    if (r->kind > MCP_VERSION) {
+        put_result(r);
+        return;
+    }
+    printf(",\"error\":{\"code\":%d,\"message\":\"%s\"", errors[r->kind].code,
+           errors[r->kind].message);
+    if (r->kind == MCP_VERSION) {
+        printf(",\"data\":{\"supported\":[\"%s\"],\"requested\":", mcp_version);
+        put_token(&r->text);
+        putchar('}');
+    }
+    puts("}}");
+}
+
+/* SIGINT is blocked while the server waits. line_read opens it only inside of the wait. A
+   line can come from the last block with no wait, so the mark is tested here too. */
+static LineCode next_line(LineReader *in, volatile sig_atomic_t *stop)
+{
+    sigset_t old;
+    LineCode code;
+    reply_begin(&old);
+    code = line_read(in, &old, stop);
+    reply_end(&old);
+    return *stop ? LINE_STOP : code;
+}
+
+/* An interrupt before the first byte gives no reply. A later one waits for the last byte. */
+static int send_reply(const McpReply *r, volatile sig_atomic_t *stop)
+{
+    sigset_t old;
+    reply_begin(&old);
+    if (!*stop)
+        put_reply(r);
+    reply_end(&old);
+    return written(0);
+}
+
+/* One reply at most for each line, and it goes out before the next line is read. The mark
+   of an interrupt is never cleared. It ends the loop, and file_end gives 130. SIGINT then
+   stays blocked until the process ends, as in air_verify_files. */
+int air_verify_mcp(const char *record)
+{
+    static const McpKind faults[] = {MCP_NONE, MCP_REQUEST, MCP_MEMORY}; /* by LineCode */
+    static LineReader in;
+    Invocation inv = {0};
+    McpServer s = {0};
+    McpReply r;
+    LineCode code;
+    int status = 0;
+    if (!file_begin(&inv))
+        return 2;
+    s.record = record;
+    s.stop = inv.options.stop;
+    in.cap = MCP_LINE_CAP;
+    while (!status && (code = next_line(&in, inv.options.stop)) <= LINE_MEMORY) {
+        memset(&r, 0, sizeof(r));
+        r.kind = faults[code];
+        if (!r.kind)
+            answer(&s, &in.line, &r);
+        status = send_reply(&r, inv.options.stop);
+    }
+    line_free(&in);
+    reply_begin(NULL);
+    return file_end(code == LINE_FAULT ? 2 : status);
 }
 
 /* The inventory must have one place for each cache slot of the relation. */

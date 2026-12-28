@@ -1847,7 +1847,7 @@ static void note_links(const char *name, const char *part, int state, int ok)
 }
 
 /* F38: with no new pair of files there is no link entry. */
-static void no_entry(const char *name, int state)
+static void no_link_entry(const char *name, int state)
 {
     note_links(name, ", F38 no link entry", state, !entry_calls && !names_in(state, "links"));
 }
@@ -1905,7 +1905,7 @@ static void refused_end(const char *base, const char *name, ProveMode mode, int 
     got = try_end(mode, &tree, text, sizeof(text));
     note_end(name, got == status && reason_line(text, reason, fault) &&
              !names_in(tree.state, "sessions"), got, text);
-    no_entry(name, tree.state);
+    no_link_entry(name, tree.state);
     tree_close(&tree);
 }
 
@@ -1936,7 +1936,7 @@ static void end_checks(const char *base)
     note_end("F12 the files cannot be written", status == 1 &&
              reason_line(text, "StoreFault", AIR_OK) && !names_in(tree.state, "sessions"),
              status, text);
-    no_entry("F12", tree.state);
+    no_link_entry("F12", tree.state);
     NEED(!fchmodat(tree.state, "sessions", 0700, 0));
     tree_close(&tree);
 }
@@ -1962,7 +1962,7 @@ static void occupied_checks(const char *base)
     note_end("F29 an old proof cannot complete a failed write", got == 1 &&
              reason_line(text, "StoreFault", AIR_OK) && names_in(tree.state, "sessions") == 1 &&
              file_is(tree.state, session_path("proof"), "old proof", 9), got, text);
-    no_entry("F29 an old proof", tree.state);
+    no_link_entry("F29 an old proof", tree.state);
     tree_close(&tree);
 
     new_state(base, &tree);

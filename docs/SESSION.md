@@ -16,9 +16,9 @@ the run, for example at a refused graph, makes no session.
 
 | Subject | Pin | State of the check |
 | --- | --- | --- |
-| MCP | Version 2026-07-28 | Checked 2026-12-24 by search results of modelcontextprotocol.io. The schema page itself was not read. |
+| MCP | 2026-07-28, older 2025-11-25 and 2025-06-18 | Read 2026-12-27 by a tool (schema: branch main), but not 2025-06-18. |
 | HTTP/1.1 | RFC 9112, June 2022 | Section 6.3 checked by search results. Read sections 3.2, 6.1 and 6.3 before U7. |
-| JSON-RPC | 2.0 | From memory. Check before U6. |
+| JSON-RPC | 2.0 | Read 2026-12-27 as excerpts of jsonrpc.org/specification. |
 
 ## Run identifier
 
@@ -403,14 +403,18 @@ langc --record DIR mcp
   `_meta`, with the name io.modelcontextprotocol/protocolVersion. The
   server must have `server/discover`. A request with a version that the
   server does not have gets an UnsupportedProtocolVersionError.
-* Older clients, up to version 2025-11-25, start with `initialize`. The
-  specification permits a server for both. Proposal: give both, because
-  the S12 prompt names `initialize`. Let `initialize` select the
-  older form for the life of the process.
+* Older clients start with `initialize`. The specification permits a server
+  for both forms, and this contract has both. `initialize` selects the
+  older form for the life of the process. The older versions are 2025-06-18
+  and 2025-11-25. `initialize` with one of them gets this version back. Each
+  other version string gets 2025-11-25. That is a reply and not an error.
 * Methods: `server/discover`, `initialize`, `tools/list`, `tools/call`.
+  After an accepted `initialize` there is also `ping`, with the result `{}`.
+  In version 2026-07-28 `ping` is a different method and gets -32601.
   A request object with a method and no id is a notification. It gets no
-  reply and has no effect. An object with an id that is null, or not a string or a number, is not a request object. If the server cannot read a line as a request,
-  or the line is over its cap, the id of the error is null.
+  reply and has no effect. An object with an id that is null, or not a string
+  or a number, is not a request object. If the server cannot read a line as a
+  request, or the line is over its cap, the id of the error is null.
 * Test a request in this order. A line that is not JSON gets -32700. JSON
   that is not one request object gets -32600, also an array. Then test the
   version. A different method gets -32601. Then test the arguments. The
@@ -418,8 +422,11 @@ langc --record DIR mcp
   accepted `initialize`.
 * One tool, `verify`. Its input has two strings, `statement` and `proof`,
   with the bytes of the two files in base64. It has no path and no
-  other field. A different tool name, or an argument that is missing, extra
-  or not a string, gives -32602. Decode the statement and then the proof.
+  other field. A different tool name gives -32602. An argument that is
+  missing, extra or not a string gives a result with isError true. This
+  result is no verdict. It has no `kiln-verify-v1` object and no structured
+  content, only one text item with a fixed text that repeats no input.
+  Decode the statement and then the proof.
   Bad base64 in one of them gives SESSION_FORMAT before step 2. Use the
   standard alphabet with padding. White space, absent padding and unused
   bits that are not zero are bad.
@@ -429,12 +436,24 @@ langc --record DIR mcp
 * A line has at most 9747664 bytes. This is 9637208 for the proof,
   44920 for the statement and 65536 for the rest. Discard a longer line
   up to its LF and reply with -32600.
+* U6 adds no source file. The request loop goes into `src/runproof.c`. The
+  code for JSON, base64 and lines goes into `src/command.c`.
 * S17 adds tools to the same table and command.
 
-Open before U6: the exact fields of the results for discover and list,
-the reply to a request with no version and no earlier `initialize`, and
-the numeric code of the version error. Search results give
--32022 only from an SDK. Read the schema page of the pinned version.
+The pages of the pinned version settle these points:
+
+* The version error has the code -32022. Its data has the list `supported`
+  and the string `requested`.
+* The result of `server/discover` has `resultType`, `ttlMs`, `cacheScope`,
+  `supportedVersions` and `capabilities`. The name and the version of the
+  server go into its `_meta`, with the name io.modelcontextprotocol/serverInfo.
+* The result of `tools/list` has `tools`, `resultType`, `ttlMs` and
+  `cacheScope`. The result of `tools/call` has `content` and `resultType`.
+* Each request must have io.modelcontextprotocol/protocolVersion and
+  io.modelcontextprotocol/clientCapabilities in `_meta`.
+
+The pages do not settle the reply to a request with no version and no earlier
+`initialize`. Rule 16 [below](#rules-made-clear-after-the-acceptance) gives it.
 
 ## HTTP
 
@@ -534,7 +553,7 @@ stay equal.
 
 ## State of the code
 
-This is the state at the end of U5. A unit that changes a part also changes
+This is the state at the end of U6. A unit that changes a part also changes
 this section.
 
 | Part | State |
@@ -547,19 +566,33 @@ this section.
 | Step 5 of `verify` (U4) | Built. With `--record` it reads the record of each maker. |
 | Steps 6 and 8, the write of a record (U5) | Built. With `--record` it finds a replay and writes a record after a good proof. |
 | SESSION_REPLAY, and Accepted with FirstUse (U5) | Built. `verify` gives these replies only with `--record`. |
-| MCP tool (U6) and HTTP route (U7) | Not built |
+| MCP tool `verify` (U6) | Built. `langc --record DIR mcp` serves it on stdio, in version 2026-07-28 and in the older form. |
+| HTTP route (U7) | Not built |
 | Size table and aggregation (U8) | Not built |
+| The MCP tools of S17 | Not built |
 
 With `--record DIR`, `verify` accepts a statement with links if DIR has the
 record of each maker and no step refuses the files. Without `--record` such
 a statement gives SESSION_LINK_UNKNOWN if it passes step 4.
 
+The MCP tool `verify` does the same check as `verify` with `--record DIR`.
+For the same bytes it gives the same `kiln-verify-v1` object and writes the
+same record. Two cases are different, and both give an error and no verdict:
+a failed allocation (rule 23 [below](#rules-made-clear-after-the-acceptance))
+and a line over its cap (rule 30). Accepted from this tool is not a claim of
+zero knowledge, which is a goal. See
+[Claims that stay open](#claims-that-stay-open).
+
 Each row of `s12-refuse-test` passes, but the exit of this test is not 0
-while names in it need a real proof. `s12-session-witness-test` does steps
-6 and 8 with no real proof, and it passes. `s12-verify-test` and
-`s12-session-test` have the rows with real proofs. With the code of U5
-`s12-verify-test` passes. The rows D1, D2, D3 and N20 of `s12-session-test`,
-which verify their proofs with `--record`, pass too.
+while names in it need a real proof. It sends each refusal to the MCP tool
+too, but not SESSION_FILE, because the tool opens no proof file.
+`s12-session-witness-test` does steps 6 and 8 with no real proof, and it
+passes. `s12-mcp-test` tests the MCP command with a fake check in place of
+step 7, and it is in `make check`. `s12-verify-test` and `s12-session-test`
+have the rows with real proofs. With the code of U5 `s12-verify-test`
+passed. In U6 it got the rows M01, M02, M03 and X24, which send a real proof
+to the MCP command. The rows D1, D2, D3 and N20 of `s12-session-test`, which
+verify their proofs with `--record`, passed with the code of U5 too.
 
 Open claim: `verify` flushes the record and DIR with fsync, as `build` does
 for its files. On macOS fsync does not make the drive write its cache, and
@@ -599,3 +632,61 @@ acceptance.
     RUN.proof with no link entry.
 14. A record that is a symbolic link gives SESSION_RECORD. DIR can be a
     symbolic link.
+
+Rules 15 to 30 are defaults of 2026-12-27 for the MCP command. They fill gaps
+in the section [MCP](#mcp). The owner has not yet seen them.
+
+15. The version test of a request has this order. A protocolVersion that is
+    absent or not a string gives -32602. A version that the server does not
+    have gives -32022. A clientCapabilities that is absent or not an object
+    gives -32602. The server cannot know the necessary fields of a version
+    that it does not have.
+16. A request with no version and no accepted `initialize` gives -32602.
+17. These also give -32602: a tool name that is absent or not a string, and
+    `arguments` that is present and not an object. The same is true for
+    `params` that is absent or an array, if the method needs fields in it. If
+    `arguments` is absent, the two arguments of `verify` are missing.
+18. An object with `params` that is a number, a string, true, false or null is
+    not a request object of JSON-RPC. It gives -32600 with the id null.
+19. `initialize` must have protocolVersion (a string), capabilities (an
+    object) and clientInfo (an object). Without one of them it gives -32602
+    and does not select the older form. A second good `initialize` gets its
+    reply as the first one.
+20. In version 2026-07-28 resultType is "complete", ttlMs is 0 and cacheScope
+    is "private". The older form has none of the three. The tool has no
+    outputSchema, because the result for a wrong argument would break it. Its
+    annotations are destructiveHint false and openWorldHint false.
+21. A reply repeats the id as the exact bytes of its JSON token. The same is
+    true for `requested` in the version error.
+22. A line is strict JSON (RFC 8259) in strict UTF-8, with no lone surrogate.
+    Arrays and objects can have a depth of 64. A line that breaks one of these
+    rules gives -32700. Two equal names in one object give -32600 with the id
+    null, because two readers could see different requests.
+23. A failed allocation gives -32603 and no verdict, also in the check of the
+    statement and of the proof. There the command line gives its Refused reply
+    with the detail AIR_MEMORY. A fault while DIR is read or written stays
+    SESSION_RECORD, for each cause. If a write to standard output returns an
+    error, the process exits 2. By default, SIGPIPE ends the process when
+    it writes to a pipe with no reader. If SIGPIPE is ignored, the write returns
+    an error instead. A read fault on standard input gives exit 2 and no
+    message. The end of the input gives exit 0. A last line with no LF is a
+    line. An empty line is not JSON.
+24. The server does one request at a time. It reads a cancellation after the
+    reply, so a cancellation has no effect. An interrupt while the server
+    waits for input gives no output and exits 130, also after an earlier
+    `verify`. An interrupt while the server writes a reply does not cut it:
+    the full reply comes first, and then the exit is 130. So the exit waits
+    for a client that does not read.
+25. `tools/call` with no id does no check and makes no record.
+26. `supportedVersions` and `supported` have only 2026-07-28. These are the
+    versions that a request can have in `_meta`.
+27. The text for a wrong argument names the two arguments. It says that each
+    is a string with the base64 of a file, and that no other argument is
+    permitted.
+28. After an accepted `initialize` the method `server/discover` gives -32601,
+    because the older versions do not have it.
+29. `tools/list` has one page and gives no cursor. A request with a `cursor`
+    gives -32602.
+30. The cap of a line does not count its LF. It counts each byte of a JSON
+    escape. So a client that writes `/` as `\/` or `+` as `\u002b` can be over
+    the cap with a good proof. Send the base64 with no escapes.
