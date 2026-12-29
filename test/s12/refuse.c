@@ -1,9 +1,10 @@
 /* Run the hand-written refusal cases R1 to R5 of the session contract
-   against the command and the MCP tool. Each part of a case has its own new
-   directory. The tables are in cases.h and the edit notation is in edit.h. */
+   against the command, the MCP tool and the HTTP server. Each part of a case has
+   its own new directory. The tables are in cases.h and the edit notation is in edit.h. */
 #define _XOPEN_SOURCE 700
 #define _DARWIN_C_SOURCE
 #include "harness.h"
+#include "client.h"
 #include "edit.h"
 #include "cases.h"
 #include "plan.h"
@@ -37,6 +38,7 @@ static const Symbols known = {symbol, SYMBOLS};
 static char langc[S12_PATH];
 static char workspace[S12_PATH];
 static unsigned by_mcp; /* the parts that had a reply of the MCP tool too */
+static unsigned by_http; /* the parts that had a server for one HTTP request too */
 
 static Group group[GROUPS] = {
     {"R1 statement", "FS", 0, 0, 0}, {"R2 proof file", "P", 0, 0, 0}, {"R3 order", "O", 0, 0, 0},
@@ -504,22 +506,18 @@ static int mcp_reply(Blob *out, const Blob *line)
         && text_add(out, ",\"isError\":true}}\n");
 }
 
-/* Row X37: the MCP tool gets the bytes of the two files and gives the LINE of the command.
-   `judge` then tests this line, and DIR after the two runs. The server always has a DIR and
-   opens it in step 5. So a link that is unknown with no DIR gets an empty one. */
-static int same_by_mcp(int dir, const char *where, const Case *c, const char *label,
+/* Row X37: the MCP tool gets the bytes of the two files and gives the LINE of the command. */
+static int same_by_mcp(int dir, char *record, const Case *c, const char *label,
                        const Bench *b, const Blob *line)
 {
-    int ok, empty = c->form == PLAIN && !strcmp(c->code, "SESSION_LINK_UNKNOWN");
-    char title[48], record[S12_PATH];
+    int ok;
+    char title[48];
     char *argv[] = {langc, "--record", record, "mcp", NULL};
     Blob x = {NULL, 0}, proof = {NULL, 0}, call = {NULL, 0}, want = {NULL, 0};
     Outcome r;
     memset(&r, 0, sizeof(r));
     snprintf(title, sizeof(title), "%s by MCP", label);
-    ok = path_join(record, sizeof(record), where, empty ? "empty" : "record")
-        && (!empty || !mkdirat(dir, "empty", 0700) ? 1 : setup_fault("cannot make", "empty"))
-        && base64_add(&x, &b->x) && base64_add(&proof, &b->proof)
+    ok = base64_add(&x, &b->x) && base64_add(&proof, &b->proof)
         && (c->form == EXCHANGED ? call_line(&call, "1", &proof, &x) : call_line(&call, "1", &x, &proof))
         && text_add(&call, "\n") && file_make(dir, "call", &call, 0600) && mcp_reply(&want, line)
         && command_run(dir, argv, "call", label, LIMIT_MS, &r);
@@ -529,8 +527,8 @@ static int same_by_mcp(int dir, const char *where, const Case *c, const char *la
         ok = stream_same(title, "stdout", &r.out, &want) && ok;
         ok = stream_same(title, "stderr", &r.err, &b->none) && ok;
     }
-    if (!entry_remove(dir, "call") || (empty && !entry_remove(dir, "empty"))) {
-        printf("FAIL %s: cannot remove the input or the empty DIR\n", title);
+    if (!entry_remove(dir, "call")) {
+        printf("FAIL %s: cannot remove the input\n", title);
         ok = 0;
     }
     outcome_free(&r);
@@ -538,6 +536,59 @@ static int same_by_mcp(int dir, const char *where, const Case *c, const char *la
     blob_free(&proof);
     blob_free(&call);
     blob_free(&want);
+    return ok;
+}
+
+/* The status comes from the code only. */
+static int status_of(const char *code)
+{
+    return !strcmp(code, "SESSION_REPLAY") ? 409 : !strcmp(code, "SESSION_RECORD") ? 500 : 422;
+}
+
+/* Row Y1: the same bytes in one request. The body of the reply is the LINE of the command. */
+static int same_by_http(char *record, const Case *c, const char *label, const Bench *b, const Blob *line)
+{
+    const int exchanged = c->form == EXCHANGED;
+    char title[48];
+    Blob got = {NULL, 0}, want = {NULL, 0};
+    Server s;
+    int ok;
+    snprintf(title, sizeof(title), "%s by HTTP", label);
+    if (!server_start(&s, langc, record, HTTP_ALARM_S))
+        return 0;
+    ++by_http;
+    ok = server_ask(&s, exchanged ? &b->proof : &b->x, exchanged ? &b->x : &b->proof, HTTP_LIMIT_MS, &got);
+    if (!ok)
+        printf("FAIL %s: the reply has no end\n", title);
+    ok = reply_add(&want, &got, status_of(c->code), line) && stream_same(title, "reply", &got, &want) && ok;
+    ok = server_stop(&s, LIMIT_MS) && ok;
+    ok = exit_is(title, &s.end, 130) && ok;
+    ok = stream_same(title, "stdout", &s.end.out, &s.url) && ok;
+    ok = stream_same(title, "stderr", &s.end.err, &b->none) && ok;
+    outcome_free(&s.end);
+    blob_free(&got);
+    blob_free(&want);
+    return ok;
+}
+
+/* `judge` tests the LINE of the command after this, and DIR after all runs. A server always has a
+   DIR and opens it in step 5. So a link that is unknown with no DIR gets an empty one. */
+static int same_by_servers(int dir, const char *where, const Case *c, const char *label,
+                           const Bench *b, const Blob *line)
+{
+    const int empty = c->form == PLAIN && !strcmp(c->code, "SESSION_LINK_UNKNOWN");
+    char record[S12_PATH];
+    int ok;
+    if (!path_join(record, sizeof(record), where, empty ? "empty" : "record"))
+        return 0;
+    if (empty && mkdirat(dir, "empty", 0700))
+        return setup_fault("cannot make", "empty");
+    ok = same_by_mcp(dir, record, c, label, b, line);
+    ok = same_by_http(record, c, label, b, line) && ok;
+    if (empty && !entry_remove(dir, "empty")) {
+        printf("FAIL %s: cannot remove the empty DIR\n", label);
+        ok = 0;
+    }
     return ok;
 }
 
@@ -612,7 +663,7 @@ static int run_part(int home, const Case *c)
         && place(dir, where, "proof", &b.proof, c->proof) && place_state(dir, record, c, &b)
         && launch(dir, where, c, label, &r);
     if (ready) {
-        ok = !strcmp(c->code, "SESSION_FILE") || same_by_mcp(dir, where, c, label, &b, &r.out);
+        ok = !strcmp(c->code, "SESSION_FILE") || same_by_servers(dir, where, c, label, &b, &r.out);
         ok = judge(label, record, &b, &r) && ok;
     }
     if (!ready || fault[0])
@@ -697,6 +748,7 @@ int main(int argc, char **argv)
         open_cases += group[i].open;
     }
     printf("X37: %u parts by MCP too\n", by_mcp);
+    printf("Y1: %u parts by HTTP too\n", by_http);
     printf("s12 refuse: %u checks, %u failed, %u need a real proof\n", ran, failed, open_cases);
     return failed || open_cases ? 1 : 0;
 }

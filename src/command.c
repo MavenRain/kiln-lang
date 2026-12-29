@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/select.h>
+#include <time.h>
 #include <unistd.h>
 
 void json_string(const char *text)
@@ -462,23 +463,57 @@ int base64_decode(JsonSlice *string)
     return 1;
 }
 
-/* Read the next block. Ready input hides a pending SIGINT from pselect. So SIGINT is
-   open for one step before each wait, and then the flag is tested. */
-static LineCode block_read(LineReader *r, const sigset_t *open, volatile sig_atomic_t *stop)
+/* The rest of the time up to END. 0 if the time is over or the clock has a fault. */
+static int time_left(const struct timespec *end, struct timespec *left)
 {
+    if (clock_gettime(CLOCK_MONOTONIC, left))
+        return 0;
+    left->tv_sec = end->tv_sec - left->tv_sec;
+    left->tv_nsec = end->tv_nsec - left->tv_nsec;
+    if (left->tv_nsec < 0) {
+        left->tv_nsec += 1000000000;
+        --left->tv_sec;
+    }
+    return left->tv_sec >= 0 && (left->tv_sec || left->tv_nsec);
+}
+
+/* Ready input hides a pending SIGINT from pselect. So SIGINT is open for one step before
+   each pselect, and then the flag is tested. The process can pause after it computes
+   the relative timeout. Check the deadline again when the descriptor is ready. */
+WaitCode descriptor_wait(int fd, int writes, const struct timespec *end, const sigset_t *open, volatile sig_atomic_t *stop)
+{
+    struct timespec left;
     sigset_t held;
-    fd_set in;
-    ssize_t n;
+    fd_set set;
+    int n;
+    if (fd < 0 || fd >= FD_SETSIZE)
+        return WAIT_FAULT;
     do {
         sigprocmask(SIG_SETMASK, open, &held);
         sigprocmask(SIG_SETMASK, &held, NULL);
         if (*stop)
-            return LINE_STOP;
-        memset(&in, 0, sizeof(in));
-        FD_SET(0, &in);
-        n = pselect(1, &in, NULL, NULL, NULL, open);
-        if (n > 0)
-            n = read(0, r->block, sizeof(r->block));
+            return WAIT_STOP;
+        if (end && !time_left(end, &left))
+            return WAIT_TIME;
+        memset(&set, 0, sizeof(set));
+        FD_SET(fd, &set);
+        n = pselect(fd + 1, writes ? NULL : &set, writes ? &set : NULL, NULL, end ? &left : NULL, open);
+    } while (!n || (n < 0 && (errno == EINTR || errno == EAGAIN)));
+    if (n < 0)
+        return WAIT_FAULT;
+    return end && !time_left(end, &left) ? WAIT_TIME : WAIT_READY;
+}
+
+/* Read the next block. */
+static LineCode block_read(LineReader *r, const sigset_t *open, volatile sig_atomic_t *stop)
+{
+    WaitCode code;
+    ssize_t n;
+    do {
+        code = descriptor_wait(0, 0, NULL, open, stop);
+        if (code != WAIT_READY)
+            return code == WAIT_STOP ? LINE_STOP : LINE_FAULT;
+        n = read(0, r->block, sizeof(r->block));
     } while (n < 0 && (errno == EINTR || errno == EAGAIN));
     if (n <= 0)
         return n ? LINE_FAULT : LINE_END;

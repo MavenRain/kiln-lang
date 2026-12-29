@@ -1325,6 +1325,17 @@ static int plain_word(const char *s)
     return *s && strncmp(s, "--", 2);
 }
 
+/* PORT of serve: 0 to 65535 in decimal, with no sign and no leading zero. -1 for each other text. */
+static int port_number(const char *text)
+{
+    const size_t digits = strspn(text, "0123456789");
+    int port;
+    if (!digits || digits > 5 || text[digits] || (digits > 1 && *text == '0'))
+        return -1;
+    port = atoi(text);
+    return port <= 65535 ? port : -1;
+}
+
 static ExportForm export_form(const char *word)
 {
     return !strcmp(word, "--ninja") ? EXPORT_NINJA :
@@ -1387,10 +1398,13 @@ int main(int argc, char **argv)
         argv += 2;
         argc -= 2;
     }
-    /* Only the server and the form of verify with two files take a record directory. */
+    /* Only the servers and the form of verify with two files take a record directory. */
     if (argc >= 2 && !strcmp(argv[1], "--record")) {
+        const int port = argc == 5 && !strcmp(argv[3], "serve") ? port_number(argv[4]) : -1;
         if (argc == 4 && plain_word(argv[2]) && !strcmp(argv[3], "mcp"))
             return air_verify_mcp(argv[2]);
+        if (port >= 0 && plain_word(argv[2]))
+            return air_verify_serve(argv[2], (unsigned)port);
         if (argc != 6 || !plain_word(argv[2]) || strcmp(argv[3], "verify"))
             return usage();
         record = argv[2];

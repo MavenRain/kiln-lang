@@ -1,11 +1,13 @@
 /* S12 U3b: the command `langc verify PROOF STATEMENT` with a real proof, and U6: the
-   same check by the MCP tool of `langc --record DIR mcp`. The run identifier and the blinders are fixed test values. Never use one
+   same check by the MCP tool of `langc --record DIR mcp`, and U7: by HTTP with `langc --record DIR serve 0`.
+   The run identifier and the blinders are fixed test values. Never use one
    outside this test. Exit 0: all checks passed. Exit 1: a check failed.
    Exit 2: the setup has a fault, and the test has no result. */
 #include "../air_case.h"
 /* An AIR header has a different `fault`. */
 #define fault harness_fault
 #include "harness.h"
+#include "client.h"
 #include <poll.h>
 
 enum {
@@ -65,6 +67,7 @@ static char *record_argv[] = {
 };
 static char *mcp_argv[] = {langc, "--record", record_path, "mcp", NULL};
 static Started started[2]; /* the commands of C5, C8 and X24, so that clean can stop them */
+static Server server;      /* the server of Z1 and Z2, so that clean can stop it */
 static unsigned checks, failures;
 
 /* Stop a child that has no wait yet, and its process group. Then wait for it. */
@@ -104,6 +107,8 @@ static void clean(void)
     for (i = 0; i < sizeof(started)/sizeof(*started); ++i)
         if (started[i].pid > 0)
             child_stop(started[i].pid, NULL);
+    if (server.pid > 0)
+        child_stop(server.pid, NULL);
     record_remove();
     for (i = 0; i < sizeof(made)/sizeof(*made); ++i)
         entry_remove(home, made[i]);
@@ -920,6 +925,77 @@ static void by_mcp(void)
     blob_free(&file);
 }
 
+static void serve(unsigned seconds)
+{
+    need(server_start(&server, langc, record_path, seconds), "serve");
+}
+
+/* Send the good statement and a proof FILE. */
+static void reply_by_http(const char *name, const Blob *file, int limit_ms, int status, const Blob *line)
+{
+    Blob got = {NULL, 0}, want = {NULL, 0};
+    int ended = server_ask(&server, &good, file, limit_ms, &got);
+    need((ended || !fault[0]) && reply_add(&want, &got, status, line), name);
+    if (!judge(name, ended && blob_same(&got, &want))) {
+        printf("  the reply has %s\n", ended ? "an end" : "no end");
+        show("expected reply", &want);
+        show("actual reply", &got);
+    }
+    blob_free(&got);
+    blob_free(&want);
+}
+
+static void serve_end(const char *name)
+{
+    need(server_stop(&server, HTTP_LIMIT_MS), name);
+    if (!judge(name, outcome_good(&server.end, 130, &server.url)))
+        outcome_show(&server.end, 130, &server.url);
+    outcome_free(&server.end);
+}
+
+/* Z2, after C1 to C3: the record in DIR is that of the command line. Step 6 finds it, so there is
+   no check of step 7. */
+static void replay_by_http(void)
+{
+    Blob file = {NULL, 0};
+    proof_file(&file, &good, proof.p, proof.n);
+    serve(HTTP_ALARM_S);
+    reply_by_http("Z2 the good proof by HTTP after the command line", &file, HTTP_LIMIT_MS, 409, &replay);
+    serve_end("Z2 SIGINT ends the server with exit 130");
+    dir_holds("Z2 the record is not changed", &record);
+    blob_free(&file);
+}
+
+/* Z1 and Z3. The stub has a false proof of one byte. As the first request it comes to the check of
+   step 7. After the record is made, step 6 refuses it. The request between has the full check of the
+   real proof, so its read has the limit of a command. */
+static void used_by_http(void)
+{
+    Blob file = {NULL, 0}, stub = {NULL, 0}, line = {NULL, 0}, in = {NULL, 0}, want = {NULL, 0};
+    proof_file(&file, &good, proof.p, proof.n);
+    need(wrap_proof(&good, &stub), "proof file");
+    need(refusal_line(&line, "SESSION_PROOF", air_error(direct(&good, stub.p + stub.n - 1, 1))), "line");
+    record_new();
+    serve(LIMIT_MS/1000 + HTTP_ALARM_S);
+    reply_by_http("Z1 a false proof as the first request", &stub, HTTP_LIMIT_MS, 422, &line);
+    dir_holds("Z1 a false proof by HTTP makes no record", NULL);
+    reply_by_http("Z1 the first use by HTTP", &file, LIMIT_MS, 200, &first_use);
+    reply_by_http("Z1 a replay in the same HTTP process", &stub, HTTP_LIMIT_MS, 409, &replay);
+    serve_end("Z1 SIGINT ends the server with exit 130");
+    dir_holds("Z1 DIR has only the record", &record);
+    reply("Z3 the good files by the command after HTTP", record_argv, 1, &replay);
+    dir_holds("Z3 the record is not changed by the command", &record);
+    call_add(&in, "1", &file);
+    result_add(&want, "1", &replay, 1);
+    reply_by_mcp("Z3 the good files by MCP after HTTP", &in, &want);
+    dir_holds("Z3 the record is not changed by MCP", &record);
+    blob_free(&file);
+    blob_free(&stub);
+    blob_free(&line);
+    blob_free(&in);
+    blob_free(&want);
+}
+
 static void with_record(void)
 {
     long ms;
@@ -927,11 +1003,13 @@ static void with_record(void)
     accepted_line(&first_use, "FirstUse");
     need(refusal_line(&replay, "SESSION_REPLAY", NULL), "line");
     ms = record_used();
+    replay_by_http();
     false_proof();
     two_processes();
     record_faults();
     interrupted(ms);
     by_mcp();
+    used_by_http();
     blob_free(&first_use);
     blob_free(&replay);
     blob_free(&record);

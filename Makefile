@@ -249,7 +249,7 @@ s12-fixture-test: $(BUILD)/s12-fixture-test
 
 # The refusal cases of the session contract. No older gate runs them.
 S12_REFUSE := test/s12/refuse.c test/s12/plan.c
-S12_REFUSE_DEPS := $(S12_HARNESS) test/s12/edit.h test/s12/cases.h test/s12/plan.h
+S12_REFUSE_DEPS := $(S12_HARNESS) test/s12/client.h test/s12/edit.h test/s12/cases.h test/s12/plan.h
 $(BUILD)/s12-refuse-test: $(S12_REFUSE) $(S12_REFUSE_DEPS) $(AIR_CHECK) $(AIR_SUPPORT) $(HEADERS) Makefile | $(BUILD)/.dir
 	$(TCC) $(CFLAGS) -o $@ $(S12_REFUSE) $(AIR_CHECK) $(AIR_SUPPORT)
 
@@ -282,7 +282,7 @@ s12-air-proof-test: $(BUILD)/s12-air-proof-test
 	$(BUILD)/s12-air-proof-test
 
 # The command that checks a session, with a real proof. It takes minutes. No older gate runs it.
-$(BUILD)/s12-verify-test: test/s12/verify_cli.c $(S12_HARNESS) test/air_case.h $(AIR) $(AIR_SUPPORT) src/keys.c $(HEADERS) Makefile | $(BUILD)/.dir
+$(BUILD)/s12-verify-test: test/s12/verify_cli.c $(S12_HARNESS) test/s12/client.h test/air_case.h $(AIR) $(AIR_SUPPORT) src/keys.c $(HEADERS) Makefile | $(BUILD)/.dir
 	$(TCC) $(CFLAGS) -o $@ $< $(AIR) $(AIR_SUPPORT) src/keys.c
 
 .PHONY: s12-verify-test
@@ -325,6 +325,14 @@ $(BUILD)/s12-mcp-test: test/s12/mcp.c $(S12_HARNESS) $(SOURCES) $(HEADERS) Makef
 .PHONY: s12-mcp-test
 s12-mcp-test: build $(BUILD)/s12-mcp-test
 	$(BUILD)/s12-mcp-test "$(BUILD)"
+
+# The HTTP command, with no real proof. The test has the text of command.c and runproof.c. The target check runs it.
+$(BUILD)/s12-http-test: test/s12/http.c $(S12_HARNESS) $(SOURCES) $(HEADERS) Makefile | $(BUILD)/.dir
+	$(TCC) $(CFLAGS) -Dmain=kiln_main -o $@ $< src/main.c $(filter-out src/command.c src/runproof.c,$(CORE)) -lsqlite3
+
+.PHONY: s12-http-test
+s12-http-test: build $(BUILD)/s12-http-test
+	$(BUILD)/s12-http-test "$(BUILD)"
 
 $(BUILD)/air-live: test/air_live.c test/files.h test/domain.h test/observe.h $(SOURCES) $(HEADERS) Makefile | $(BUILD)/.dir
 	$(TCC) $(CFLAGS) -o $@ test/air_live.c $(CORE) -lsqlite3
@@ -448,7 +456,7 @@ s11-tools: build $(BUILD)/real-test
 	    "$(abspath $(BUILD)/real-test)" "$(abspath $(LANGC))" "$(S11_NINJA)" "$(S11_GMAKE)" \
 	    "$(S11_MAKE)" "$(S11_NIX)" "$$work/run"
 
-check: s11-check s12-mcp-test
+check: s11-check s12-mcp-test s12-http-test
 
 clean:
 	rm -rf $(BUILD)

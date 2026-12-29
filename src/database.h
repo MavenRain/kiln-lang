@@ -4,6 +4,7 @@
 #include "store.h"
 #include <signal.h>
 #include <sqlite3.h>
+#include <time.h>
 
 typedef enum { INSPECT, ADD_TEXT, UPDATE_TEXT, RENAME_NAME, QUERY_DB, EXPORT_TEXT } Verb;
 
@@ -133,5 +134,11 @@ typedef struct {
    is the mask without this block. */
 LineCode line_read(LineReader *r, const sigset_t *open, volatile sig_atomic_t *stop);
 void line_free(LineReader *r);
+
+typedef enum { WAIT_READY, WAIT_TIME, WAIT_STOP, WAIT_FAULT } WaitCode;
+
+/* Wait until FD has input (its end counts too), or takes output if WRITES is 1. END is a time of the
+   monotonic clock, and NULL is no limit. */
+WaitCode descriptor_wait(int fd, int writes, const struct timespec *end, const sigset_t *open, volatile sig_atomic_t *stop);
 
 #endif

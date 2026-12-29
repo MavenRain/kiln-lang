@@ -17,7 +17,8 @@ the run, for example at a refused graph, makes no session.
 | Subject | Pin | State of the check |
 | --- | --- | --- |
 | MCP | 2026-07-28, older 2025-11-25 and 2025-06-18 | Read 2026-12-27 by a tool (schema: branch main), but not 2025-06-18. |
-| HTTP/1.1 | RFC 9112, June 2022 | Section 6.3 checked by search results. Read sections 3.2, 6.1 and 6.3 before U7. |
+| HTTP/1.1 | RFC 9112, June 2022 | Read 2026-12-28 as a summary by a tool: sections 2, 3, 5, 6, 7.1, 8 and 9. |
+| HTTP fields and status | RFC 9110 and RFC 6585 | Read 2026-12-28 as a summary by a tool. |
 | JSON-RPC | 2.0 | Read 2026-12-27 as excerpts of jsonrpc.org/specification. |
 
 ## Run identifier
@@ -475,6 +476,9 @@ langc --record DIR serve PORT
 * The request line and the fields together have at most 8192 bytes, with each CR LF and the empty line. The
   full request must arrive in 30 s from the accept of the connection. Reply to a fault of the line or the fields before the body arrives. After an error reply send no more, then discard input until the client closes, for at most 1 s.
 
+Rules 31 to 46 [below](#rules-made-clear-after-the-acceptance) give the
+start of the command, the strict form of a head and the end of a connection.
+
 | Status | Condition |
 | ---: | --- |
 | 200 | Accepted |
@@ -553,7 +557,7 @@ stay equal.
 
 ## State of the code
 
-This is the state at the end of U6. A unit that changes a part also changes
+This is the state at the end of U7. A unit that changes a part also changes
 this section.
 
 | Part | State |
@@ -567,7 +571,7 @@ this section.
 | Steps 6 and 8, the write of a record (U5) | Built. With `--record` it finds a replay and writes a record after a good proof. |
 | SESSION_REPLAY, and Accepted with FirstUse (U5) | Built. `verify` gives these replies only with `--record`. |
 | MCP tool `verify` (U6) | Built. `langc --record DIR mcp` serves it on stdio, in version 2026-07-28 and in the older form. |
-| HTTP route (U7) | Not built |
+| HTTP route (U7) | Built. `langc --record DIR serve PORT` serves `POST /v1/verify` on 127.0.0.1. |
 | Size table and aggregation (U8) | Not built |
 | The MCP tools of S17 | Not built |
 
@@ -575,24 +579,31 @@ With `--record DIR`, `verify` accepts a statement with links if DIR has the
 record of each maker and no step refuses the files. Without `--record` such
 a statement gives SESSION_LINK_UNKNOWN if it passes step 4.
 
-The MCP tool `verify` does the same check as `verify` with `--record DIR`.
-For the same bytes it gives the same `kiln-verify-v1` object and writes the
-same record. Two cases are different, and both give an error and no verdict:
-a failed allocation (rule 23 [below](#rules-made-clear-after-the-acceptance))
-and a line over its cap (rule 30). Accepted from this tool is not a claim of
-zero knowledge, which is a goal. See
-[Claims that stay open](#claims-that-stay-open).
+The MCP tool `verify` and the HTTP route do the same check as `verify` with
+`--record DIR`. For the same bytes they give the same `kiln-verify-v1` object
+and write the same record. The HTTP status comes only from the result and its
+code. Two cases are different, and they give an error and no verdict. The
+first is a failed allocation (rules 23 and 43
+[below](#rules-made-clear-after-the-acceptance)). The second is an input over
+its cap: a line of MCP (rule 30), or a body of HTTP, which gives 413. Accepted
+from the tool or from the route is not a claim of zero knowledge, which is a
+goal. See [Claims that stay open](#claims-that-stay-open).
 
 Each row of `s12-refuse-test` passes, but the exit of this test is not 0
 while names in it need a real proof. It sends each refusal to the MCP tool
-too, but not SESSION_FILE, because the tool opens no proof file.
-`s12-session-witness-test` does steps 6 and 8 with no real proof, and it
-passes. `s12-mcp-test` tests the MCP command with a fake check in place of
-step 7, and it is in `make check`. `s12-verify-test` and `s12-session-test`
-have the rows with real proofs. With the code of U5 `s12-verify-test`
-passed. In U6 it got the rows M01, M02, M03 and X24, which send a real proof
-to the MCP command. The rows D1, D2, D3 and N20 of `s12-session-test`, which
-verify their proofs with `--record`, passed with the code of U5 too.
+and to the HTTP route too, but not SESSION_FILE, because these two open no
+proof file. `s12-session-witness-test` does steps 6 and 8 with no real proof,
+and it passes. `s12-mcp-test` tests the MCP command and `s12-http-test` tests
+the HTTP command, with a fake check in place of step 7. Some rows of
+`s12-http-test` start the built `langc`, and none of these rows comes to
+step 7. Both tests are in `make check`. `s12-verify-test` and
+`s12-session-test` have the rows with real proofs. With the code of U5
+`s12-verify-test` passed. In U6 it got the rows M01, M02, M03 and X24, which
+send a real proof to the MCP command. In U7 it got the rows Z1, Z2 and Z3.
+They send a real proof to the HTTP route, and they test a replay between the
+command line, HTTP and MCP. It passed with these rows. The rows D1, D2, D3
+and N20 of `s12-session-test`, which verify their proofs with `--record`,
+passed with the code of U5 too.
 
 Open claim: `verify` flushes the record and DIR with fsync, as `build` does
 for its files. On macOS fsync does not make the drive write its cache, and
@@ -690,3 +701,64 @@ in the section [MCP](#mcp). The owner has not yet seen them.
 30. The cap of a line does not count its LF. It counts each byte of a JSON
     escape. So a client that writes `/` as `\/` or `+` as `\u002b` can be over
     the cap with a good proof. Send the base64 with no escapes.
+
+Rules 31 to 46 are defaults of 2026-12-28 for the HTTP command. They fill
+gaps in the section [HTTP](#http). The owner has not yet seen them.
+
+31. PORT is 0 to 65535 in decimal, with no sign and no leading zero. Each
+    other text is a usage error. With 0 the system selects a free port. When
+    the socket listens, the command writes one line to standard output, and
+    nothing more: `http://127.0.0.1:PORT/v1/verify` with the bound port. If
+    the socket cannot listen, it writes one line to standard error. This and
+    a fault of the output give exit 2. The start does not open DIR.
+32. The server judges a head when its empty line is there, or when it has more
+    than 8192 bytes. The head ends at the first CR LF CR LF. A head that is
+    not complete at the time limit gives 408, also with a bad line in it.
+33. These give 400: a bare CR or LF, a control byte other than a tab in a
+    value, a folded line, a blank before a colon or before the first field,
+    an empty name, a name that is not a token, a line with no colon, a target
+    with a byte that is not visible ASCII, and a request line that is not
+    METHOD, TARGET and HTTP/D.D with one space between them. One CR LF before
+    the request line is ignored, but its 2 bytes count for the 8192.
+34. HTTP/1.0 to HTTP/1.9 are good, and Host is necessary in each. Each reply
+    says HTTP/1.1.
+35. PORT in the 403 rule is the bound port. `localhost` is compared with no
+    case. A Host with no port gives 403. So does an Origin field with any
+    value, also an empty one. With PORT 80 a client that leaves out the
+    default port gets 403.
+36. The path is compared byte for byte, with no query and no decoding. A
+    target `http://AUTHORITY/v1/verify` is good if AUTHORITY and Host both
+    pass the 403 rule. A target with a different scheme gives 404.
+37. The case of a method counts. HEAD gives 405 as each other method does.
+38. Content-Length is one or more digits, and leading zeros are good. Two
+    fields give 400, also if they are equal. A number of any length over the
+    cap gives 413.
+39. These are the known differences from RFC 9112 and RFC 9110. A target that
+    is too long gives 431 and not 414. The server does not read a chunked
+    body: it gives 411. Transfer-Encoding with no Content-Length gives 411
+    and not 400 also for a different coding and in HTTP/1.0. A method that the
+    server does not know gives 405 and not 501. A Host value with a bad form
+    gives 403 and not 400. With a target `http://AUTHORITY/v1/verify` the
+    server does not ignore Host. HTTP/1.0 with no Host gives 400. A 505 reply
+    has no text that gives the cause.
+40. `Expect: 100-continue` in HTTP/1.1 and later gets `100 Continue` before
+    the body is read, after all tests of the head pass. The server does not
+    send it if the length is 0 or if a byte of the body came with the head.
+    It ignores each other expectation.
+41. A final reply has Date, Connection, Content-Type (only with a body),
+    Content-Length and, with 405, Allow, in this order.
+42. SESSION_LENGTH from the form of the body is a refusal of the check. Its
+    status is 422, also for a body of 0 to 3 bytes.
+43. A failed allocation gives 500 with an empty body and no verdict, and the
+    server goes on. The 500 of SESSION_RECORD has the reply line.
+44. The check has no time limit. The write of a reply has 1 s. The server
+    discards input for at most 1 s after each final reply, not only after an
+    error. It never reads the bytes after a body as a second request.
+45. An interrupt gives no reply if it comes in a check, or while the server
+    waits for a connection, a head or a body. A check that it stops late can
+    leave a record. An interrupt during the write of a reply does not cut it.
+    An interrupt during the discard ends the discard. In each case the exit
+    is 130, and no more connections are served. SIGTERM has its default
+    action, as for `mcp`.
+46. A client that goes away does not end the server. A fault of accept for one
+    connection does not end it. Another fault of accept gives exit 2.

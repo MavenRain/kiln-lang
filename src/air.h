@@ -81,6 +81,8 @@ int air_verify_input(const char *root);
 int air_verify_files(const char *proof, const char *statement, const char *record);
 /* The MCP server, in runproof.c. */
 int air_verify_mcp(const char *record);
+/* The HTTP server on 127.0.0.1, in runproof.c. With port 0 the system selects one. */
+int air_verify_serve(const char *record, unsigned port);
 int air_prove_input(const BuildGraph *graph);
 
 #endif

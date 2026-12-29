@@ -11,11 +11,16 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/select.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 enum {
@@ -711,30 +716,41 @@ static McpKind check_version(const JsonSlice *params, JsonSlice *requested)
     return token_is(&field[1], "{") ? MCP_NONE : MCP_PARAMS;
 }
 
-/* The check of the command line, on the bytes of the two strings. They stay in the line, so
-   only the work is freed. A memory fault is no verdict. */
+/* The check of the command line for a server, and its reply in OBJECT. The bytes stay with the
+   caller, so only the work is freed. A memory fault is no verdict: the result is 0, and OBJECT
+   is not a reply. */
+static int check_verdict(const char *record, volatile sig_atomic_t *stop, const SvBytes *statement,
+                         const SvBytes *proof, SvCode *code, char object[SV_REPLY_BYTES])
+{
+    SvWork *w = calloc(1, sizeof(*w));
+    AirError detail;
+    if (!w)
+        return 0;
+    w->statement_file = *statement;
+    w->proof_file = *proof;
+    *code = check_bytes(w, record, stop);
+    detail = w->detail;
+    reply_text(*code, detail, &w->statement, record, object);
+    free(w);
+    return detail != AIR_MEMORY;
+}
+
+/* The verdict on the bytes of the two strings. They stay in the line. */
 static McpKind check_strings(const McpServer *s, JsonSlice *statement, JsonSlice *proof,
                              McpReply *out)
 {
-    SvWork *w;
-    AirError detail;
+    SvBytes file[2];
     if (!base64_decode(statement) || !base64_decode(proof)) {
         out->code = SV_FORMAT;
         reply_text(out->code, AIR_OK, NULL, s->record, out->object);
         return MCP_VERDICT;
     }
-    w = calloc(1, sizeof(*w));
-    if (!w)
-        return MCP_MEMORY;
-    w->statement_file.p = statement->p;
-    w->statement_file.n = statement->n;
-    w->proof_file.p = proof->p;
-    w->proof_file.n = proof->n;
-    out->code = check_bytes(w, s->record, s->stop);
-    detail = w->detail;
-    reply_text(out->code, detail, &w->statement, s->record, out->object);
-    free(w);
-    return detail == AIR_MEMORY ? MCP_MEMORY : MCP_VERDICT;
+    file[0].p = statement->p;
+    file[0].n = statement->n;
+    file[1].p = proof->p;
+    file[1].n = proof->n;
+    return check_verdict(s->record, s->stop, &file[0], &file[1], &out->code, out->object) ?
+           MCP_VERDICT : MCP_MEMORY;
 }
 
 static McpKind call_tool(const McpServer *s, const JsonSlice *params, McpReply *out)
@@ -912,6 +928,483 @@ int air_verify_mcp(const char *record)
     line_free(&in);
     reply_begin(NULL);
     return file_end(code == LINE_FAULT ? 2 : status);
+}
+
+enum {
+    HTTP_HEAD_CAP = 8192,
+    HTTP_BODY_CAP = 4 + SV_STATEMENT_CAP + SV_PROOF_CAP,
+    HTTP_REQUEST_MS = 30000,
+    HTTP_CLOSE_MS = 1000,   /* for the write of a reply, and again for the discard after it */
+    HTTP_REPLY_BYTES = 640, /* fields of at most 200 bytes, and SV_REPLY_BYTES */
+    HTTP_BACKLOG = 16,      /* the clients that can wait for an accept */
+    HTTP_MORE = 1,          /* the head is not complete */
+    HTTP_NO_REPLY = 2       /* the client is gone, or an interrupt came */
+};
+
+/* The bytes of the head, its Content-Length, and 1 if the client waits for `100 Continue`. */
+typedef struct { size_t bytes, length; int expects; } HttpHead;
+
+/* The fields that have a use. Each other field is ignored. */
+typedef enum {
+    HTTP_HOST, HTTP_ORIGIN, HTTP_LENGTH, HTTP_CODING, HTTP_TYPE, HTTP_EXPECT, HTTP_FIELDS
+} HttpField;
+
+/* A part of the head, with no zero byte after it. */
+typedef struct { const unsigned char *p; size_t n; } HttpText;
+
+/* The parts of a head that has good lines. */
+typedef struct {
+    HttpText method, target;
+    const unsigned char *version; /* the 8 bytes HTTP/D.D */
+    unsigned count[HTTP_FIELDS];  /* by HttpField */
+    HttpText value[HTTP_FIELDS];  /* by HttpField, the last one of each name, but 100-continue stays */
+} HttpLines;
+
+/* The count of bytes up to and with the first CR LF CR LF that starts at FROM or later, or 0. */
+static size_t http_head_end(const unsigned char *p, size_t n, size_t from)
+{
+    size_t i;
+    for (i = from; i + 4 <= n; ++i)
+        if (!memcmp(p + i, "\r\n\r\n", 4))
+            return i + 4;
+    return 0;
+}
+
+/* FOLDED 1 ignores the case. */
+static int http_same(const HttpText *t, const char *want, int folded)
+{
+    return t->n == strlen(want) &&
+           !(folded ? strncasecmp((const char *)t->p, want, t->n) : memcmp(t->p, want, t->n));
+}
+
+static int http_digit(unsigned char c)
+{
+    return c >= '0' && c <= '9';
+}
+
+static int http_blank(unsigned char c)
+{
+    return c == ' ' || c == '\t';
+}
+
+/* The count of token bytes at the start of a text (RFC 9110, section 5.6.2). */
+static size_t http_token(const HttpText *t)
+{
+    size_t n = 0;
+    while (n < t->n && (http_digit(t->p[n]) || ((t->p[n] | 32) >= 'a' && (t->p[n] | 32) <= 'z') ||
+                        (t->p[n] && strchr("!#$%&'*+-.^_`|~", t->p[n]))))
+        ++n;
+    return n;
+}
+
+/* Take one line and its CR LF. The only control byte in a good line is a tab. */
+static int http_line(SvCursor *head, HttpText *line)
+{
+    size_t n = 0;
+    while (n < head->left && (head->p[n] == '\t' || (head->p[n] >= 32 && head->p[n] != 127)))
+        ++n;
+    line->n = n;
+    line->p = take(head, n + 2);
+    return line->p && !memcmp(line->p + n, "\r\n", 2);
+}
+
+/* METHOD, TARGET and HTTP/D.D with one space between them. */
+static int http_request_line(const HttpText *line, HttpLines *out)
+{
+    const size_t method = http_token(line);
+    size_t end = method + 1;
+    if (!method || method == line->n || line->p[method] != ' ')
+        return 0;
+    while (end < line->n && line->p[end] > 32 && line->p[end] < 127)
+        ++end;
+    out->method.p = line->p;
+    out->method.n = method;
+    out->target.p = line->p + method + 1;
+    out->target.n = end - method - 1;
+    out->version = line->p + end + 1;
+    return out->target.n && line->n - end == 9 && line->p[end] == ' ' &&
+           !memcmp(out->version, "HTTP/", 5) && http_digit(out->version[5]) &&
+           out->version[6] == '.' && http_digit(out->version[7]);
+}
+
+/* A token, a colon at once, and the value with no blanks around it. So a folded line, a blank
+   before the colon, an empty name and a line with no colon are bad. An Expect of 100-continue stays
+   when a different expectation comes after it, because each other expectation is ignored. */
+static int http_field_line(const HttpText *line, HttpLines *out)
+{
+    static const char *const names[] = { /* by HttpField */
+        "Host", "Origin", "Content-Length", "Transfer-Encoding", "Content-Type", "Expect"
+    };
+    HttpText name = {line->p, http_token(line)}, value;
+    unsigned i;
+    if (!name.n || name.n == line->n || line->p[name.n] != ':')
+        return 0;
+    value.p = line->p + name.n + 1;
+    value.n = line->n - name.n - 1;
+    for (; value.n && http_blank(*value.p); --value.n)
+        ++value.p;
+    while (value.n && http_blank(value.p[value.n - 1]))
+        --value.n;
+    for (i = 0; i < HTTP_FIELDS; ++i)
+        if (http_same(&name, names[i], 1)) {
+            ++out->count[i];
+            if (i != HTTP_EXPECT || !http_same(out->value + i, "100-continue", 1))
+                out->value[i] = value;
+        }
+    return 1;
+}
+
+/* All lines of a complete head, or 0 for bad syntax. One CR LF before the request line is ignored. */
+static int http_lines(SvCursor *head, HttpLines *out)
+{
+    HttpText line;
+    int ok;
+    if (!memcmp(head->p, "\r\n", 2))
+        take(head, 2);
+    ok = http_line(head, &line) && http_request_line(&line, out);
+    while (ok && (ok = http_line(head, &line)) && line.n)
+        ok = http_field_line(&line, out);
+    return ok;
+}
+
+/* One or more digits. Over the cap the number does not change again, so it cannot wrap. */
+static int http_number(const HttpText *t, size_t *out)
+{
+    size_t i, n = 0;
+    for (i = 0; i < t->n && http_digit(t->p[i]); ++i)
+        n = n > HTTP_BODY_CAP ? n : 10*n + (size_t)(t->p[i] - '0');
+    *out = n;
+    return t->n && i == t->n;
+}
+
+/* The two names of this server. PORT is the bound port. */
+static int http_here(const HttpText *authority, unsigned port)
+{
+    char address[32], name[32];
+    snprintf(address, sizeof(address), "127.0.0.1:%u", port);
+    snprintf(name, sizeof(name), "localhost:%u", port);
+    return http_same(authority, address, 1) || http_same(authority, name, 1);
+}
+
+/* Divide the target http://AUTHORITY/PATH. Each other target is only a path, and AUTHORITY stays
+   as it is. */
+static void http_target(const HttpText *target, HttpText *authority, HttpText *path)
+{
+    const size_t start = strlen("http://");
+    size_t end = start;
+    *path = *target;
+    if (target->n < start || strncasecmp((const char *)target->p, "http://", start))
+        return;
+    while (end < target->n && !strchr("/?#", target->p[end]))
+        ++end;
+    authority->p = target->p + start;
+    authority->n = end - start;
+    path->p = target->p + end;
+    path->n = target->n - end;
+}
+
+/* The tests of a head with good lines, in the order of docs/SESSION.md: 0 or a status. */
+static int http_judge(const HttpLines *h, unsigned port, size_t *length)
+{
+    const unsigned *count = h->count;
+    const HttpText *value = h->value;
+    HttpText authority = {NULL, 0}, path;
+    http_target(&h->target, &authority, &path);
+    if (count[HTTP_HOST] != 1 || count[HTTP_LENGTH] > 1 ||
+        (count[HTTP_LENGTH] && (count[HTTP_CODING] || !http_number(value + HTTP_LENGTH, length))))
+        return 400;
+    if (h->version[5] != '1')
+        return 505;
+    if (count[HTTP_ORIGIN] || !http_here(value + HTTP_HOST, port) ||
+        (authority.p && !http_here(&authority, port)))
+        return 403;
+    if (!http_same(&path, "/v1/verify", 0))
+        return 404;
+    if (!http_same(&h->method, "POST", 0))
+        return 405;
+    if (!count[HTTP_LENGTH])
+        return 411;
+    if (*length > HTTP_BODY_CAP)
+        return 413;
+    return count[HTTP_TYPE] == 1 && http_same(value + HTTP_TYPE, "application/octet-stream", 1) ? 0 : 415;
+}
+
+/* Read the head at the start of P, which can have bytes of the body after it. The result is 0 with
+   OUT, HTTP_MORE, or the status of the first test that refuses. PORT is the bound port. */
+static int http_head(const unsigned char *p, size_t n, unsigned port, HttpHead *out)
+{
+    const size_t bytes = http_head_end(p, n, 0);
+    SvCursor head = {p, bytes};
+    HttpLines h = {0};
+    size_t length = 0;
+    int status;
+    if (!bytes || bytes > HTTP_HEAD_CAP)
+        return bytes || n > HTTP_HEAD_CAP ? 431 : HTTP_MORE;
+    status = http_lines(&head, &h) ? http_judge(&h, port, &length) : 400;
+    if (status)
+        return status;
+    out->bytes = bytes;
+    out->length = length;
+    out->expects = h.version[7] != '0' && http_same(h.value + HTTP_EXPECT, "100-continue", 1);
+    return 0;
+}
+
+/* The server of one port. STOP is 1 after an interrupt. OPEN is the signal mask with SIGINT open. */
+typedef struct { const char *record; volatile sig_atomic_t *stop; sigset_t open; unsigned port; } HttpServer;
+
+/* END is the time of the monotonic clock MS after now. */
+static void http_after(struct timespec *end, long ms)
+{
+    memset(end, 0, sizeof(*end));
+    clock_gettime(CLOCK_MONOTONIC, end);
+    end->tv_sec += ms/1000;
+    end->tv_nsec += ms%1000*1000000;
+    if (end->tv_nsec >= 1000000000) {
+        end->tv_nsec -= 1000000000;
+        ++end->tv_sec;
+    }
+}
+
+/* Wait for input and read one time, up to CAP bytes in IN. As for each reader here, the result is 0
+   to go on, or a final value: a status or HTTP_NO_REPLY. */
+static int http_input(const HttpServer *s, int fd, const struct timespec *end, SvBytes *in, size_t cap)
+{
+    const WaitCode code = descriptor_wait(fd, 0, end, &s->open, s->stop);
+    ssize_t n;
+    if (code != WAIT_READY)
+        return code == WAIT_TIME ? 408 : HTTP_NO_REPLY;
+    n = read(fd, in->p + in->n, cap - in->n);
+    if (n > 0)
+        in->n += (size_t)n;
+    return n > 0 || (n < 0 && (errno == EINTR || errno == EAGAIN)) ? 0 : HTTP_NO_REPLY;
+}
+
+/* IN has room for one byte more than the cap. The end can start in the last 3 bytes of the reads before. */
+static int http_read_head(const HttpServer *s, int fd, const struct timespec *end, SvBytes *in, HttpHead *head)
+{
+    size_t old, bytes = 0;
+    int status = 0;
+    while (!status && !bytes && in->n <= HTTP_HEAD_CAP) {
+        old = in->n;
+        status = http_input(s, fd, end, in, HTTP_HEAD_CAP + 1);
+        bytes = http_head_end(in->p, in->n, old < 3 ? 0 : old - 3);
+    }
+    return status ? status : http_head(in->p, in->n, s->port, head);
+}
+
+/* 1 if all bytes went out in the time. The wait keeps SIGINT blocked, so an interrupt does not cut
+   the text. After an interrupt in the check the mark is there, and no byte goes out. */
+static int http_write(const HttpServer *s, int fd, const char *p, size_t n)
+{
+    struct timespec end;
+    sigset_t held;
+    ssize_t k;
+    http_after(&end, HTTP_CLOSE_MS);
+    sigprocmask(SIG_BLOCK, NULL, &held);
+    sigaddset(&held, SIGINT);
+    while (n && descriptor_wait(fd, 1, &end, &held, s->stop) == WAIT_READY) {
+        k = write(fd, p, n);
+        if (k < 0 && errno != EINTR && errno != EAGAIN)
+            return 0;
+        p += k > 0 ? k : 0;
+        n -= k > 0 ? (size_t)k : 0;
+    }
+    return !n;
+}
+
+/* IN can have the start of the body after the head. A client that waits for `100 Continue` gets it
+   only if no byte of the body came with the head. Bytes after the body are ignored. The caller frees
+   BODY for each result. */
+static int http_read_body(const HttpServer *s, int fd, const struct timespec *end, const SvBytes *in,
+                          const HttpHead *head, SvBytes *body)
+{
+    static const char go_on[] = "HTTP/1.1 100 Continue\r\n\r\n";
+    const size_t there = in->n - head->bytes;
+    int status = 0;
+    body->p = malloc(head->length ? head->length : 1);
+    if (!body->p)
+        return 500;
+    body->n = there < head->length ? there : head->length;
+    memcpy(body->p, in->p + head->bytes, body->n);
+    if (head->expects && head->length && !there && !http_write(s, fd, go_on, sizeof(go_on) - 1))
+        status = HTTP_NO_REPLY;
+    while (!status && body->n < head->length)
+        status = http_input(s, fd, end, body, head->length);
+    return status;
+}
+
+/* The status of a verdict. */
+static int http_status(SvCode code)
+{
+    return code == SV_OK ? 200 : code == SV_REPLAY ? 409 : code == SV_RECORD ? 500 : 422;
+}
+
+/* The body is the statement length, the statement and the proof file. The status comes from the code
+   only. After a memory fault it is 500, and LINE is empty. SIGINT is open in the check, because
+   store_record does not count an interrupt that the caller blocks. */
+static int http_check(const HttpServer *s, const SvBytes *body, char line[SV_REPLY_BYTES])
+{
+    SvCursor rest = {body->p, body->n};
+    SvBytes statement, proof;
+    SvCode code = SV_LENGTH;
+    sigset_t held;
+    uint32_t length;
+    int known = 1;
+    sigprocmask(SIG_SETMASK, &s->open, &held);
+    if (take_word(&rest, &length) || length > rest.left) {
+        reply_text(code, AIR_OK, NULL, s->record, line);
+    } else {
+        statement.p = body->p + 4;
+        statement.n = length;
+        proof.p = statement.p + length;
+        proof.n = rest.left - length;
+        known = check_verdict(s->record, s->stop, &statement, &proof, &code, line);
+    }
+    sigprocmask(SIG_SETMASK, &held, NULL);
+    if (!known)
+        line[0] = 0;
+    return known ? http_status(code) : 500;
+}
+
+/* The bytes of a reply and their count. LINE has no LF. If it is empty, so is the body. */
+static size_t http_reply(int status, const char *line, char out[HTTP_REPLY_BYTES])
+{
+    static const struct { int status; const char *phrase; } known[] = { /* 500 is the last one */
+        {200, "OK"}, {400, "Bad Request"}, {403, "Forbidden"}, {404, "Not Found"},
+        {405, "Method Not Allowed"}, {408, "Request Timeout"}, {409, "Conflict"},
+        {411, "Length Required"}, {413, "Content Too Large"}, {415, "Unsupported Media Type"},
+        {422, "Unprocessable Content"}, {431, "Request Header Fields Too Large"},
+        {505, "HTTP Version Not Supported"}, {500, "Internal Server Error"}
+    };
+    static const char *const days[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char *const months[] = {
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+    };
+    const time_t now = time(NULL);
+    struct tm t = {0};
+    size_t i = 0;
+    while (i + 1 < sizeof(known)/sizeof(*known) && known[i].status != status)
+        ++i;
+    gmtime_r(&now, &t);
+    return (size_t)snprintf(out, HTTP_REPLY_BYTES,
+                            "HTTP/1.1 %d %s\r\n"
+                            "Date: %s, %02d %s %04d %02d:%02d:%02d GMT\r\n"
+                            "Connection: close\r\n%sContent-Length: %zu\r\n%s\r\n%s%s",
+                            known[i].status, known[i].phrase, days[t.tm_wday], t.tm_mday, months[t.tm_mon],
+                            t.tm_year + 1900, t.tm_hour, t.tm_min, t.tm_sec,
+                            *line ? "Content-Type: application/json\r\n" : "", *line ? strlen(line) + 1 : 0,
+                            status == 405 ? "Allow: POST\r\n" : "", line, *line ? "\n" : "");
+}
+
+/* A close with input that nobody read can destroy the reply. So end the output, and read until the
+   client closes or the time is over. IN is only room for the bytes. */
+static void http_discard(const HttpServer *s, int fd, SvBytes *in)
+{
+    struct timespec end;
+    http_after(&end, HTTP_CLOSE_MS);
+    shutdown(fd, SHUT_WR);
+    do {
+        in->n = 0;
+    } while (!http_input(s, fd, &end, in, HTTP_HEAD_CAP + 1));
+}
+
+/* One request and its reply. The caller closes FD. The time of the request starts here. If the client
+   is gone, fcntl can fail, and the first read shows it. */
+static void http_connection(const HttpServer *s, int fd)
+{
+    unsigned char bytes[HTTP_HEAD_CAP + 1];
+    char line[SV_REPLY_BYTES] = "", out[HTTP_REPLY_BYTES];
+    SvBytes in = {bytes, 0}, body = {NULL, 0};
+    HttpHead head;
+    struct timespec end;
+    int status;
+    http_after(&end, HTTP_REQUEST_MS);
+    fcntl(fd, F_SETFL, O_NONBLOCK);
+    status = http_read_head(s, fd, &end, &in, &head);
+    if (!status)
+        status = http_read_body(s, fd, &end, &in, &head, &body);
+    if (!status)
+        status = http_check(s, &body, line);
+    free(body.p);
+    if (status != HTTP_NO_REPLY && http_write(s, fd, out, http_reply(status, line, out)))
+        http_discard(s, fd, &in);
+}
+
+/* 1 if the next connection gets a descriptor that descriptor_wait takes. A new descriptor has the
+   lowest free number, so the number of LISTENER is lower and is good too. */
+static int http_room(int listener)
+{
+    const int next = dup(listener);
+    if (next >= 0)
+        close(next);
+    return next >= 0 && next < FD_SETSIZE;
+}
+
+/* The descriptor of a socket that listens on 127.0.0.1, and its port in BOUND. With PORT 0 the system
+   selects a free port. After a fault, or with no room for a connection, the result is -1, and nothing
+   is open. */
+static int http_listen(unsigned port, unsigned *bound)
+{
+    const int fd = socket(AF_INET, SOCK_STREAM, 0), on = 1;
+    struct sockaddr_in at = {0};
+    socklen_t size = sizeof(at);
+    if (fd < 0)
+        return -1;
+    at.sin_family = AF_INET;
+    at.sin_port = htons((uint16_t)port);
+    at.sin_addr.s_addr = htonl(0x7f000001);
+    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) ||
+        bind(fd, (const struct sockaddr *)&at, sizeof(at)) || listen(fd, HTTP_BACKLOG) ||
+        getsockname(fd, (struct sockaddr *)&at, &size) || fcntl(fd, F_SETFL, O_NONBLOCK) || !http_room(fd)) {
+        close(fd);
+        return -1;
+    }
+    *bound = ntohs(at.sin_port);
+    return fd;
+}
+
+/* Serve the next connection: 0 to go on, or 2 after an interrupt or a fault that can come again. A
+   fault of one connection does not end the server. */
+static int http_next(const HttpServer *s, int listener)
+{
+    int fd;
+    if (descriptor_wait(listener, 0, NULL, &s->open, s->stop) != WAIT_READY)
+        return 2;
+    fd = accept(listener, NULL, NULL);
+    if (fd < 0)
+        return errno == EAGAIN || errno == EINTR || errno == ECONNABORTED ? 0 : 2;
+    http_connection(s, fd);
+    close(fd);
+    return 0;
+}
+
+/* SIGPIPE is ignored, so a client that goes away does not end the process. The mark of an interrupt
+   ends the loop, and file_end gives 130. SIGINT then stays blocked until the process ends, as in
+   air_verify_mcp. */
+int air_verify_serve(const char *record, unsigned port)
+{
+    struct sigaction ignore = {0};
+    Invocation inv = {0};
+    HttpServer s = {0};
+    int listener, status;
+    ignore.sa_handler = SIG_IGN;
+    sigemptyset(&ignore.sa_mask);
+    if (!file_begin(&inv) || sigaction(SIGPIPE, &ignore, NULL))
+        return 2;
+    s.record = record;
+    s.stop = inv.options.stop;
+    listener = http_listen(port, &s.port);
+    if (listener < 0) {
+        fprintf(stderr, "langc: IO: 0:0: cannot listen on 127.0.0.1:%u; use a free port or 0\n", port);
+        return file_end(2);
+    }
+    reply_begin(&s.open);
+    printf("http://127.0.0.1:%u/v1/verify\n", s.port);
+    status = written(0);
+    while (!status)
+        status = http_next(&s, listener);
+    close(listener);
+    return file_end(status);
 }
 
 /* The inventory must have one place for each cache slot of the relation. */

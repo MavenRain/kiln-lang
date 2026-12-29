@@ -437,4 +437,50 @@ counterexamples. [S12](SESSION.md#state-of-the-code) has links for
 hits. `langc --record DIR verify PROOF STATEMENT` writes a use record
 for each session that it accepts. It refuses a second use of the run
 identifier. The tool `verify` of `langc --record DIR mcp` does the same
-check and writes the same record.
+check and writes the same record. So does the HTTP route of
+`langc --record DIR serve PORT`.
+
+## Verify a session by HTTP
+
+Start the server with the directory of the accepted records and a port:
+
+```sh
+build/langc --record DIR serve 8080
+```
+
+DIR must exist. The start does not open it, but without it a check that
+comes to step 5 gives SESSION_RECORD. The server listens only on 127.0.0.1,
+with no TLS. With port 0 the system selects a free port. When the server
+listens, it writes its URL to standard output:
+
+```text
+http://127.0.0.1:8080/v1/verify
+```
+
+The body of a request has three parts: the length of the statement, the
+statement and the proof file. The length is a word of 4 bytes with the low
+byte first. STATEMENT and PROOF are the two files of
+`langc verify PROOF STATEMENT`. Make the file BODY in a POSIX shell:
+
+```sh
+n=$(($(wc -c < STATEMENT)))
+{
+  printf "$(printf '\\%03o\\%03o\\000\\000' $((n % 256)) $((n / 256)))"
+  cat STATEMENT PROOF
+} > BODY
+```
+
+A statement has at most 33688 bytes, so the two high bytes of its length
+are 0. Send BODY to the URL that the server wrote:
+
+```sh
+curl -i -H 'Content-Type: application/octet-stream' --data-binary @BODY http://127.0.0.1:8080/v1/verify
+```
+
+Use `--data-binary`, because `--data` changes the bytes of a file. Give the
+type too, because the default type of curl gives status 415. The body of the
+reply is the `kiln-verify-v1` line. Accepted has status 200, SESSION_REPLAY
+has 409, SESSION_RECORD has 500, and each other refusal has 422. An error of
+the HTTP layer has an empty body. See [each status](SESSION.md#http). The
+server does one request at a time and closes the connection after the reply.
+An interrupt ends the server with exit 130.

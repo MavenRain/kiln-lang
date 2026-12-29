@@ -338,7 +338,9 @@ again. See the [state of the code](docs/SESSION.md#state-of-the-code).
 Without `--record` the command refuses a statement with links, and it
 cannot find a replay. The command `langc --record DIR mcp` serves the same
 check as the tool `verify` of an [MCP server](docs/SESSION.md#mcp) on
-stdio. The HTTP route is not built.
+stdio. The command `langc --record DIR serve PORT` serves it as the
+[HTTP route](docs/SESSION.md#http) `POST /v1/verify` on 127.0.0.1, with no
+TLS. The [run guide](docs/RUN.md#verify-a-session-by-http) shows a request.
 S10 covers the native runner and its C99 source. The S10 checks use a
 macOS arm64 host with TinyCC. Linux x86_64 and Linux aarch64 are
 [not tested](docs/NATIVE.md#9-platforms-and-open-linux-evidence).
