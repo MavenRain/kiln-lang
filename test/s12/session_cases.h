@@ -6,6 +6,14 @@
 #define GRAPH "graph.kiln"
 #define CYCLE "cycle.kiln"
 #define TWICE "twice.kiln"
+/* DIAMOND2 is DIAMOND with the digest of the second tool. */
+#define DIAMOND "diamond.kiln"
+#define DIAMOND2 "diamond2.kiln"
+#define ALIAS "alias.kiln"
+/* These two have no environment, so each action has the fewest rows. The checker
+   refuses NINE: its graph has nine slots, one above the largest number. */
+#define LIMIT "limit.kiln"
+#define NINE "slots.kiln"
 
 /* What is done in the work directory before the first step. */
 typedef enum {
@@ -22,7 +30,8 @@ typedef enum {
     AFTER_ANY,
     AFTER_STAY,      /* each action entry from before the first step is the same */
     AFTER_NO_LINKS,  /* no links directory */
-    AFTER_NO_SESSION /* no session file */
+    AFTER_NO_SESSION, /* no session file */
+    AFTER_NO_ENTRY   /* no file in the actions directory, or no such directory */
 } After;
 
 /* What a step with a session line does with output/.kiln/links. */
@@ -30,17 +39,25 @@ typedef enum {
     LINKS_SAME, /* no entry changes. A proof has no link */
     LINKS_NEW,  /* each action ran, so each entry is of this session */
     LINKS_USED, /* no entry changes. The proof has a link for each action */
-    LINKS_MIXED /* slot 0 is a hit with a link. Slot 1 ran and has a new entry.
+    LINKS_MIXED, /* slot 0 is a hit with a link. Slot 1 ran and has a new entry.
+                    No old entry changes */
+    LINKS_CUT,  /* slot 1 ran and has a new entry. Each other slot is a hit with
+                   a link. No old entry changes */
+    LINKS_ADDED /* each action ran with a new key, so each one has a new entry.
                    No old entry changes */
 } Links;
 
-/* What the test does after step 1. The first two changes are in the link entry
-   of slot 0. */
+/* What the test does after a step. CHANGE_BYTES and CHANGE_MODE are in the link
+   entry of slot 0. The other changes are also in the directory of the twin, and
+   no link entry changes. */
 typedef enum {
     CHANGE_NONE,
-    CHANGE_BYTES, /* the edit, see edit.h. The mode stays 0600 */
-    CHANGE_MODE,  /* the mode. The bytes stay the same */
-    CHANGE_SOURCE /* source 2, also that of the twin. No link entry changes */
+    CHANGE_BYTES,   /* the edit, see edit.h. The mode stays 0600 */
+    CHANGE_MODE,    /* the mode. The bytes stay the same */
+    CHANGE_SOURCE,  /* source 2 */
+    CHANGE_COMMENT, /* a comment in source 2. Its object stays the same */
+    CHANGE_TIMES,   /* the seconds of the time of each source. No byte changes */
+    CHANGE_TOOL     /* the second tool has the name of the first one */
 } ChangeKind;
 
 typedef struct {
@@ -49,7 +66,7 @@ typedef struct {
     unsigned mode;
 } Change;
 
-enum { STEPS = 3 };
+enum { STEPS = 4 };
 enum { ARG_SESSION = 1, ARG_FORCE = 2, ARG_DET = 4, ARG_KEEP = 8, ARG_EVENTS = 16, ARG_ALL = 31 };
 /* PROOF_MS is only a guard against a hang. A good proof needs 2 minutes on a
    free machine and can need more than 15 minutes on a loaded one. The prover
@@ -65,6 +82,7 @@ typedef struct {
     const char *reason; /* the word of the session line. NULL: no such line */
     unsigned limit_ms;  /* 0: the row does not have this step */
     Links links;
+    const char *file;   /* NULL: the file of the row */
 } Step;
 
 typedef struct {
@@ -75,9 +93,12 @@ typedef struct {
     const char *mark; /* send SIGINT when this file is there. NULL: no such signal */
     Step step[STEPS];
     After after;
-    Change change;
+    Change change[STEPS - 1]; /* change i is done after step i + 1 */
     int stop_output; /* send SIGINT when the output has a byte, but not to the twin */
     int lost;        /* the output cannot be written, also that of the twin */
+    unsigned keys;      /* the number of actions in the statement. 0: ACTIONS */
+    size_t proof_bytes; /* the length of each proof file. 0: not tested */
+    const char *word;   /* one stream of the twin has this text. NULL: not tested */
 } Row;
 
 #define NO_STEP {0, 0, 0, NULL, 0, LINKS_SAME}
@@ -95,8 +116,15 @@ typedef struct {
    lose the output and thus the session line: exit 130 has priority over exit 2,
    and the prover does not start. D1 has a proof of repeated steps. In D2 the
    third session has the links of the second one: to the first session. In D3
-   the new source 2 starts slot 1 again, and slot 0 is a hit. The names that
-   start with S or D are not in all_names. */
+   the new source 2 starts slot 1 again, and slot 0 is a hit. D4 is a diamond: a
+   comment in source 2 starts slot 1 only, new times of the sources start no
+   action, and the second tool starts each one. In D5 two rules have one key, so
+   there is one action. In D6 the action writes a file that its rule does not
+   name, and in D7 it does not write its output. L8 and L9 show the largest number
+   of actions for the slots: in L8 eight actions read one source, and L9 has a
+   ninth. L6 and N05 show it for the rows: each action has a source of its own,
+   the six of L6 fit in 2048 rows, and the seven of N05 do not. The names that
+   start with S, D or L are not in all_names. */
 static const Row rows[] = {
     {"S5", PREP_NONE, GRAPH, "broken", NULL,
      {{ARG_ALL, 1, 1, "RunFailed", FAST_MS}, NO_STEP}, AFTER_ANY},
@@ -114,14 +142,37 @@ static const Row rows[] = {
     {"D2", PREP_NONE, GRAPH, "two", NULL, {FIRST, LINKED, LINKED}, AFTER_ANY},
     {"D3", PREP_NONE, GRAPH, "two", NULL, {FIRST, MIXED, NO_STEP}, AFTER_ANY,
      {CHANGE_SOURCE, NULL, 0}},
+    {"D4", PREP_NONE, DIAMOND, "all", NULL,
+     {FIRST, {ARG_SESSION, 0, 0, "Proof", PROOF_MS, LINKS_CUT}, LINKED,
+      {ARG_SESSION, 0, 0, "Proof", PROOF_MS, LINKS_ADDED, DIAMOND2}}, AFTER_ANY,
+     {{CHANGE_COMMENT, NULL, 0}, {CHANGE_TIMES, NULL, 0}, {CHANGE_TOOL, NULL, 0}},
+     0, 0, 4, 7227904},
+    {"D5", PREP_NONE, ALIAS, "all", NULL, {FIRST, NO_STEP}, AFTER_ANY,
+     {CHANGE_NONE, NULL, 0}, 0, 0, 1, 7055808},
+    {"D6",PREP_NONE, GRAPH, "undeclared", NULL,
+     {{ARG_SESSION, 1, 1, "RunFailed", FAST_MS}, NO_STEP}, AFTER_NO_ENTRY,
+     {CHANGE_NONE, NULL, 0}, 0, 0, 0, 0, "WRITE_UNDECLARED"},
+    {"D7", PREP_NONE, GRAPH, "omitted", NULL,
+     {{ARG_SESSION, 1, 1, "RunFailed", FAST_MS}, NO_STEP}, AFTER_NO_ENTRY,
+     {CHANGE_NONE, NULL, 0}, 0, 0, 0, 0, "MISSING_OUTPUT"},
+    {"L6", PREP_NONE, LIMIT, "own6", NULL, {FIRST, NO_STEP}, AFTER_ANY,
+     {CHANGE_NONE, NULL, 0}, 0, 0, 6, 7227904},
+    {"L8", PREP_NONE, LIMIT, "same8", NULL, {FIRST, NO_STEP}, AFTER_ANY,
+     {CHANGE_NONE, NULL, 0}, 0, 0, 8, 7227904},
+    {"L9", PREP_NONE, NINE, "same9", NULL,
+     {{ARG_SESSION, AS_TWIN, AS_TWIN, NULL, FAST_MS}, NO_STEP}, AFTER_NO_SESSION,
+     {CHANGE_NONE, NULL, 0}, 0, 0, 0, 0, "invalid build capacity"},
     {"N01", PREP_NONE, GRAPH, "broken", NULL,
      {{ARG_SESSION, 1, 1, "RunFailed", FAST_MS}, NO_STEP}, AFTER_ANY},
     {"N02", PREP_NONE, GRAPH, "paused", "output/.kiln/work.0/out/output/obj/c.o",
-     {{ARG_SESSION, 130, 130, "RunInterrupted", FAST_MS}, NO_STEP}, AFTER_ANY},
+     {{ARG_SESSION, 130, 130, "RunInterrupted", FAST_MS}, NO_STEP}, AFTER_NO_ENTRY},
     {"N03", PREP_NONE, GRAPH, "nine", NULL,
      {{ARG_SESSION, 1, 0, "SourceLimit", FAST_MS}, NO_STEP}, AFTER_ANY},
     {"N04", PREP_FULL, GRAPH, "one", NULL,
      {{ARG_SESSION, 1, 0, "EntryLimit", FAST_MS}, NO_STEP}, AFTER_STAY},
+    {"N05", PREP_NONE, LIMIT, "own7", NULL,
+     {{ARG_SESSION, 1, 0, "RowLimit", FAST_MS}, NO_STEP}, AFTER_NO_SESSION,
+     {CHANGE_NONE, NULL, 0}, 0, 0, 7},
     {"N06", PREP_EMPTY, GRAPH, "absent", NULL,
      {{ARG_SESSION, 1, 0, "CandidateAbsent", FAST_MS}, NO_STEP}, AFTER_ANY},
     {"N07", PREP_PLAIN, GRAPH, "two", NULL,
@@ -140,9 +191,11 @@ static const Row rows[] = {
     {"N14", PREP_NONE, GRAPH, "two", NULL, {FIRST, MISSING, NO_STEP}, AFTER_ANY,
      {CHANGE_BYTES, "XOR 203 01", 0}},
     {"N15a", PREP_NONE, CYCLE, "two", NULL,
-     {{ARG_SESSION, AS_TWIN, AS_TWIN, NULL, FAST_MS}, NO_STEP}, AFTER_NO_SESSION},
+     {{ARG_SESSION, AS_TWIN, AS_TWIN, NULL, FAST_MS}, NO_STEP}, AFTER_NO_SESSION,
+     {CHANGE_NONE, NULL, 0}, 0, 0, 0, 0, "CYCLE"},
     {"N15b", PREP_NONE, TWICE, "two", NULL,
-     {{ARG_SESSION, AS_TWIN, AS_TWIN, NULL, FAST_MS}, NO_STEP}, AFTER_NO_SESSION},
+     {{ARG_SESSION, AS_TWIN, AS_TWIN, NULL, FAST_MS}, NO_STEP}, AFTER_NO_SESSION,
+     {CHANGE_NONE, NULL, 0}, 0, 0, 0, 0, "DUP_OUTPUT"},
     {"N16", PREP_NONE, GRAPH, "two", NULL,
      {{0, 0, 0, NULL, FAST_MS}, NO_STEP}, AFTER_NO_LINKS},
     {"N18", PREP_LINKS, GRAPH, "two", NULL,
@@ -189,7 +242,6 @@ typedef struct {
 } Absent;
 
 static const Absent needs_real[] = {
-    {"N05", "no graph above 2048 rows is given"},
     {"N09", "a fault in the prover"},
     {"N17", "a short random read"},
     {"N19", "an interrupt at an exact time"},

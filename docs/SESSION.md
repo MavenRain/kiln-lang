@@ -535,18 +535,141 @@ with a proof.
 * A link shows that the named session ran the same action with the same
   outputs. It does not show which run made the present cache entry. See
   [Links](#links).
-* No Linux evidence.
+* The Linux arm64 run in a container with TinyCC 0.9.28rc covers only
+  `s12-size-test`: child measurements, output files and circuit sizes.
+  The session builds and real proofs still lack Linux evidence.
 
 ## Size table and aggregation
 
-U8 fills this section. For each number of actions give used rows, padded
-rows, proof bytes, peak memory, prover time and verifier time, with the
-name of the host. Prove only the named domain cases.
+The number of actions is the number in the session statement: the executed
+actions and the hits together. The table has one family of graphs. In this
+family each action reads the one source that all actions share, and writes one
+file. No action has an environment, and the encoded command of each action has
+at most 135 bytes.
 
-For aggregation count the hashes and field steps of one session check,
-and the rows that a circuit for them needs. Compare this with linked
-session proofs. Write "calculated, not measured". S12 has no recursive
-prover.
+| Actions | Used rows | Padded rows | Proof bytes | Runs | Prover time | Prover peak memory | Verifier time |
+| ---: | ---: | ---: | ---: | --- | --- | --- | --- |
+| 1 | 459 | 512 | 7055760 | not measured | not measured | not measured | not measured |
+| 2 | 624 | 1024 | 7139760 | not measured | not measured | not measured | not measured |
+| 3 | 839 | 1024 | 7139760 | not measured | not measured | not measured | not measured |
+| 4 | 1004 | 1024 | 7139760 | not measured | not measured | not measured | not measured |
+| 5 | 1170 | 2048 | 7227856 | not measured | not measured | not measured | not measured |
+| 6 | 1335 | 2048 | 7227856 | not measured | not measured | not measured | not measured |
+| 7 | 1550 | 2048 | 7227856 | not measured | not measured | not measured | not measured |
+| 8 | 1715 | 2048 | 7227856 | not measured | not measured | not measured | not measured |
+
+Host of the measurement: not measured. The first four columns come from
+`build/size-prove table`. It compiles the circuit of each case and makes no
+proof. The proof file has 48 bytes more than the proof.
+
+A graph uses more rows in these cases: a command has more than 135 bytes, for
+example with long names or an environment, an action reads or writes more
+files, or the graph has more sources. A hash message takes 25 rows for each of
+its blocks, and 1 row more. A second read of an action adds 25 rows to the
+hash of its key. It also adds 12 bytes and its path to the command, and each
+new block of the command adds 25 rows too. In the graphs of
+`build/size-prove table` a command has 128 bytes. There a second read, of the
+output of another action, makes the command longer than 135 bytes, and it adds
+50 rows in total. A hit uses the same rows as an executed action. A link uses
+no row. It adds 72 bytes to the statement.
+
+### Largest number of actions
+
+A graph has at most 8 rule slots, and a circuit has at most 2048 rows. The
+sources of the graph decide which bound comes first:
+
+| Graph | Actions | Used rows | Result of `build --session` | Row of the test |
+| --- | ---: | ---: | --- | --- |
+| One source for all actions | 8 | 1715 | Proof | L8 |
+| One source for all actions | 9 | no circuit | CAP_EXCEEDED: the build refuses the graph. No session line | L9 |
+| One source for each action | 6 | 1829 | Proof | L6 |
+| One source for each action | 7 | more than 2048 | NoProof with the reason RowLimit | N05 |
+
+`verify` accepts the proofs of L8 and L6. In the first family the slots are
+the bound, and not the rows. By the rows alone 10 actions fit, with 2046 rows,
+and 11 do not, with 2261 rows. These two numbers are calculated, because no
+graph has more than 8 slots. In the second family the rows are the bound.
+
+### What the times will cover
+
+The times and the peak memory have no value yet, because no run was made on a
+free host. `test/s12/size.lang` makes these runs. It starts one process at a
+time with `build/measure`, at least 3 times for each case, and it records the
+load of the host before and after each run. The table will then give the
+number of runs, the median, the least and the largest value, and the name of
+the host.
+
+Give each case a name and an absolute command path. On restart the runner
+uses the first success for each name and round. Keep the same commands for
+that results file. The guard sends SIGALRM at the time limit and SIGKILL
+one second later if the command is still running.
+
+* Prover time: one process of `size-prove prove`. It makes the graph and the
+  witness in memory, calls the session prover one time and writes the two
+  files for `verify`. These parts of `build --session` are out: the tools,
+  the store, the cache, the writer lock, the link entries and the check of
+  its own proof. So this is not the time of `build --session`.
+* Verifier time: one process of `langc verify PROOF STATEMENT`, from its start
+  to its reply. With `--record DIR` the command also searches DIR and writes a
+  record. That is a different case with its own values.
+* Peak memory: the largest resident memory of the process. Memory that the
+  host compressed or moved to the disk is out.
+
+Give `size-prove prove` two distinct output names in directories that
+support hard links. Keep one writer per pair. It writes both files before
+publishing either one. If the second publication fails, it tries to restore
+the first file. A kill between the two can leave a mixed pair. Rerun the
+prover before using the files after an interruption.
+
+### Aggregation
+
+S12 has no recursive prover. The rows and the costs of an aggregate circuit
+are calculated, not measured. The case is the diamond of `test/air_case.h`: 4
+actions, 2 sources, `LANG=C`, 1232 used rows and 2048 padded rows, no link and
+no `--record`. It is not the row for 4 actions of the table above.
+
+`size-prove prove diamond` made a real proof of this case. A build of `verify`
+with counters accepted it. One check costs:
+
+* 71163 SHA3-256 permutations for 24418 messages: 71040 for the 64 queries,
+  94 for the transcript and 29 for the statement. The count before the run
+  gave the same numbers. Rejected coins can add 225 permutations, and
+  `--record` adds 3.
+* 11343592 multiplications and 15056050 additions or subtractions in the base
+  field. They change a little with the positions of the queries and with the
+  statement and its tags: a zero byte in a digest or a tag saves 128 of each.
+
+In the circuit of this package a permutation has 25 rows and each message has
+1 more. The hashes of one check need 25 * 71163 + 24418 = 1803493 rows. No row
+of this circuit multiplies two field elements, so the other rows are
+assumptions. These rows are calculated, not measured:
+
+| Assumption for the field steps | Rows | Padded rows |
+| --- | ---: | ---: |
+| No rows, a lower bound | 1803493 | 2097152 |
+| 5 multiplications in a row, free additions | 4072212 | 4194304 |
+| 1 multiplication or addition in a row | 28203135 | 33554432 |
+
+Range tests and the selection of values are not in these rows. The limit of
+the code is 2048 rows. Thus this package cannot make such a proof.
+
+The comparison assumes that an aggregate has the widths, the 64 queries and
+the domain of a session proof. For 2 sessions, with 2 times the counts above
+and with those 3 rows, calculated, not measured:
+
+| Cost | 2 linked proofs | 1 aggregate |
+| --- | ---: | ---: |
+| Permutations | 142326 | 107822 to 124982 |
+| Proof bytes | 14455712 | 8467248 to 9040816 |
+| Multiplications | 22687184 | at least 2308471040 |
+
+The second column does not include the 3 permutations for each `--record`. It
+also does not include the cost of a link: 3 permutations for the record of its
+maker, and 72 bytes more in the hash of the statement. From 2 sessions an
+aggregate has fewer hashes and bytes. It has more field steps for each number
+of sessions, because the verifier reads each public row at 128 points. A
+verifier with a commitment to these rows is a different protocol. It is not in
+S12, and no security claim is made for an aggregate.
 
 ## Work limits for the code
 
@@ -557,7 +680,7 @@ stay equal.
 
 ## State of the code
 
-This is the state at the end of U7. A unit that changes a part also changes
+This is the state at the end of U8. A unit that changes a part also changes
 this section.
 
 | Part | State |
@@ -572,7 +695,7 @@ this section.
 | SESSION_REPLAY, and Accepted with FirstUse (U5) | Built. `verify` gives these replies only with `--record`. |
 | MCP tool `verify` (U6) | Built. `langc --record DIR mcp` serves it on stdio, in version 2026-07-28 and in the older form. |
 | HTTP route (U7) | Built. `langc --record DIR serve PORT` serves `POST /v1/verify` on 127.0.0.1. |
-| Size table and aggregation (U8) | Not built |
+| Size table and aggregation (U8) | Built. The times and the peak memory are not measured. |
 | The MCP tools of S17 | Not built |
 
 With `--record DIR`, `verify` accepts a statement with links if DIR has the
@@ -604,6 +727,37 @@ They send a real proof to the HTTP route, and they test a replay between the
 command line, HTTP and MCP. It passed with these rows. The rows D1, D2, D3
 and N20 of `s12-session-test`, which verify their proofs with `--record`,
 passed with the code of U5 too.
+
+U8 changes no code of the package. In U8 all 43 rows of `s12-session-test`
+passed, in three calls of its program. They store 29 session proofs. `verify`
+with `--record` accepted each one, and then it refused the same files as a
+replay. U8 added 8 of these rows:
+
+| Row | Case | Result |
+| --- | --- | --- |
+| D4 | A diamond: first run, a new comment in one source, new file times, a new tool digest | Proof in each of the 4 runs |
+| D5 | Two rules with one key | Proof with 1 action |
+| D6 | An action writes a file that its rule does not name | NoProof with RunFailed |
+| D7 | An action does not write its output | NoProof with RunFailed |
+| L6 | 6 actions with one source each | Proof |
+| L8 | 8 actions with one shared source | Proof |
+| L9 | 9 rules with one shared source | Refused graph, no session line |
+| N05 | 7 actions with one source each | NoProof with RowLimit |
+
+`s12-domain-test` runs only these 8 rows. It needs minutes, so it is not in
+`make check`. The sweep over all graphs of up to four rules makes no session
+proof.
+
+`s12-size-test` tests `build/measure`, checks the two output files with
+small samples and compares the calculated numbers of the
+[size table](#size-table-and-aggregation). It makes no proof,
+it passed, and it is in `make check`. `size-prove prove 1` made a real proof.
+`verify` accepted it, and with `--record` it then gave FirstUse.
+
+Seven cases have no row in `s12-session-test`: a fault in the prover (N09), a
+short random read (N17), an interrupt at an exact time (N19), and four cases
+that need the proof file of a real session (Z06 to Z09). Also no row makes a
+session in the run after an interrupt.
 
 Open claim: `verify` flushes the record and DIR with fsync, as `build` does
 for its files. On macOS fsync does not make the drive write its cache, and

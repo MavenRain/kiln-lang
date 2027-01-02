@@ -216,9 +216,12 @@ Run `s9-check` for all gates through S9. For S10 use `native-test`,
 `encode-test`, `pair-test`, `cli-native` and `worker-native`.
 `s10-check` runs the S9 gate and then these five targets. For S11 use
 `export-test` and `compdb-test`. `s11-check` runs `s10-check` and then
-these two targets. `make check` runs `s11-check`, `s12-mcp-test` and
-`s12-http-test`. The last two test the MCP server and the HTTP server
-with no real proof. `s11-tools` runs the
+these two targets. `make check` runs `s11-check`, `s12-mcp-test`,
+`s12-http-test` and `s12-size-test`. The last three make no real proof.
+They test the MCP and HTTP servers, the program `measure`, the two
+output files and the session circuit sizes. Do not start `make check` or
+`s12-size-test` while a measurement uses the same `build/measure`.
+`s11-tools` runs the
 exports in Ninja, GNU Make, make 3.81 and Nix. Give it the absolute path
 of each tool, as [the export guide](docs/EXPORT.md#tests) shows. Some
 hosts lack these tools, so `make check` does not run it. Write an expected

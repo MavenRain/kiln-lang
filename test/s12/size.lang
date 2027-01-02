@@ -1,0 +1,280 @@
+-- The size table: ONE process at a time, measured by the C program `measure`.
+-- No make target starts it: the package does not need errand-lang.
+--   size LIMIT RUNS SECONDS RESULTS MEASURE :: NAME CMD ARG... :: NAME CMD ARG...
+--   left LIMIT RUNS SECONDS RESULTS MEASURE :: NAME CMD ARG... :: NAME CMD ARG...
+-- `size` makes the runs, and `left` only counts the runs that are left. LIMIT: no run starts when the load of the last
+-- minute is above it. RUNS: odd, 3 to 99, for each case. SECONDS: the limit of one run, 1 to 43200. RESULTS: the file with
+-- one line for each run. MEASURE: the program `measure`. CMD: an absolute path. The line of a run:
+--   NAME RUN : WALL_MS USER_MS SYSTEM_MS PEAK_BYTES exit|signal CODE : LOADS_BEFORE LOADS_AFTER
+-- The order is run 1 of each case, then run 2 of each case. A run with a line with `exit 0` in RESULTS is finished, and it
+-- does not start again. NAME and RUN find this line, not CMD. So a stopped table goes on with the same call. It can start
+-- at once, because the child of `measure` ends with `measure`. But a child that was stopped can have written its files
+-- before its run got a line. So give a case with `langc --record DIR` a new empty DIR after a stop.
+-- Exit of `size`: 0 all runs are finished, 1 a run failed (its line is in RESULTS), 2 a wrong argument or a fault, 3 the
+-- host is busy. Exit of `left`: 0 or 2.
+
+-- The types. The name of a type is an alias, because the language has no opaque type for a user.
+def CaseName : Type 0 := Text
+
+def Round : Type 0 := Nat
+
+def Place : Type 0 := Prod CaseName Round
+
+def Milli : Type 0 := Nat
+
+def PeakBytes : Type 0 := Nat
+
+-- Wall time, then user and system time, then the peak.
+def Cost : Type 0 := Prod Milli (Prod (Prod Milli Milli) PeakBytes)
+
+def Status : Type 0 := Nat
+
+def KillSignal : Type 0 := Nat
+
+def End : Type 0 := Sum Status KillSignal
+
+def Measured : Type 0 := Prod Cost End
+
+-- A load average in hundredths, and the three averages of uptime.
+def Load : Type 0 := Nat
+
+def Loads : Type 0 := Prod Load (Prod Load Load)
+
+def Row : Type 0 := Prod Place (Prod Measured (Prod Loads Loads))
+
+def Case : Type 0 := Prod CaseName (List Bytes)
+
+def Job : Type 0 := Prod Case Round
+
+-- Median, least and largest value.
+def Stat : Type 0 := Prod Int (Prod Int Int)
+
+def Limit : Type 0 := Nat
+
+def Runs : Type 0 := Nat
+
+def Seconds : Type 0 := Nat
+
+-- The file with the lines, then the program `measure`.
+def Files : Type 0 := Prod Bytes Bytes
+
+def Setup : Type 0 := Prod (Prod Limit Runs) (Prod Seconds Files)
+
+def Ask : Type 0 := Prod Setup (List Case)
+
+def missing : (A : Type 0) -> Option A := fun (A : Type 0) => none
+
+def natEqual : Nat -> Nat -> Bool := fun (a b : Nat) => intEq (natToInt a) (natToInt b)
+
+def allOf : List Bool -> Bool := fun (tests : List Bool) => fold (fun (test rest : Bool) => boolAnd test rest) true tests
+
+-- A whole decimal number: digits only.
+def wordNat : Text -> Option Nat := fun (word : Text) => bind (patMatchWhole (matched (oneOrMore digit)) word) (fun (good : Text) => bind (textToInt good) intToNat)
+
+def natAt : List Text -> Nat -> Option Nat := fun (words : List Text) (at : Nat) => bind (listGet words at) wordNat
+
+def hasLength : List Text -> Nat -> Bool := fun (words : List Text) (n : Nat) => natEqual (listLen words) n
+
+def endOf : List Text -> Option End := fun (words : List Text) => bind (natAt words 5) (fun (code : Nat) => bind (listGet words 4) (fun (word : Text) => boolIf (textEq word "exit") (some (inl code)) (boolIf (textEq word "signal") (some (inr code)) (missing End))))
+
+def costOf : List Text -> Option Cost := fun (words : List Text) => bind (natAt words 0) (fun (wall : Nat) => bind (natAt words 1) (fun (user : Nat) => bind (natAt words 2) (fun (system : Nat) => map (fun (peak : Nat) => pair wall (pair (pair user system) peak)) (natAt words 3))))
+
+-- The line of `measure`, without its LF.
+def measuredOf : Text -> Option Measured := fun (line : Text) => (fun (words : List Text) => boolIf (hasLength words 6) (bind (costOf words) (fun (cost : Cost) => map (fun (end : End) => pair cost end) (endOf words))) (missing Measured)) (textSplit " " line)
+
+-- Two digits after the point, as uptime prints them.
+def loadOf : Text -> Option Load := fun (word : Text) => (fun (parts : List Text) => boolIf (allOf [hasLength parts 2, option false (fun (low : Text) => natEqual (textLen low) 2) (listGet parts 1)]) (bind (natAt parts 0) (fun (high : Nat) => bind (natAt parts 1) (fun (low : Nat) => intToNat (intAdd (intMul (natToInt high) 100) (natToInt low))))) (missing Load)) (textSplit "." word)
+
+def loadsWith : Text -> Text -> Option Loads := fun (mark text : Text) => (fun (words : List Text) => boolIf (hasLength words 3) (bind (bind (listGet words 0) loadOf) (fun (one : Load) => bind (bind (listGet words 1) loadOf) (fun (five : Load) => map (fun (fifteen : Load) => pair one (pair five fifteen)) (bind (listGet words 2) loadOf)))) (missing Loads)) (textSplit mark text)
+
+-- The text of uptime on macOS.
+def loadsOf : Text -> Option Loads := fun (out : Text) => (fun (parts : List Text) => boolIf (hasLength parts 2) (bind (listGet parts 1) (fun (tail : Text) => loadsWith " " (textTrim tail))) (missing Loads)) (textSplit "load averages: " out)
+
+def natText : Nat -> Text := fun (n : Nat) => intToText (natToInt n)
+
+def loadText : Load -> Text := fun (load : Load) => option "" (fun (hundred : NonZero Int) => (fun (parts : Prod Int Int) => "{intToText (first parts)}.{boolIf (intLt (second parts) 10) "0" ""}{intToText (second parts)}") (intDivMod (natToInt load) hundred)) (nonZero 100)
+
+def loadsText : Loads -> Text := fun (loads : Loads) => "{loadText (first loads)},{loadText (first (second loads))},{loadText (second (second loads))}"
+
+def endText : End -> Text := fun (end : End) => either (fun (code : Status) => "exit {natText code}") (fun (sig : KillSignal) => "signal {natText sig}") end
+
+def costText : Cost -> Text := fun (cost : Cost) => "{natText (first cost)} {natText (first (first (second cost)))} {natText (second (first (second cost)))} {natText (second (second cost))}"
+
+def rowLine : Row -> Text := fun (row : Row) => (fun (place : Place) (measured : Measured) (loads : Prod Loads Loads) => "{first place} {natText (second place)} : {costText (first measured)} {endText (second measured)} : {loadsText (first loads)} {loadsText (second loads)}") (first row) (first (second row)) (second (second row))
+
+def isRound : Nat -> Bool := fun (n : Nat) => intLt 0 (natToInt n)
+
+def placeOf : Text -> Option Place := fun (part : Text) => (fun (words : List Text) => boolIf (hasLength words 2) (bind (listGet words 0) (fun (name : CaseName) => bind (natAt words 1) (fun (round : Round) => boolIf (isRound round) (some (pair name round)) (missing Place)))) (missing Place)) (textSplit " " part)
+
+def loadPairOf : Text -> Option (Prod Loads Loads) := fun (part : Text) => (fun (words : List Text) => boolIf (hasLength words 2) (bind (bind (listGet words 0) (loadsWith ",")) (fun (before : Loads) => map (fun (after : Loads) => pair before after) (bind (listGet words 1) (loadsWith ",")))) (missing (Prod Loads Loads))) (textSplit " " part)
+
+def rowOf : Text -> Option Row := fun (line : Text) => (fun (parts : List Text) => boolIf (hasLength parts 3) (bind (bind (listGet parts 0) placeOf) (fun (place : Place) => bind (bind (listGet parts 1) measuredOf) (fun (measured : Measured) => map (fun (loads : Prod Loads Loads) => pair place (pair measured loads)) (bind (listGet parts 2) loadPairOf)))) (missing Row)) (textSplit " : " line)
+
+-- Each line must be complete, the last one too. A file that a fault cut is refused, not read in part.
+def rowsOf : Text -> Option (List Row) := fun (text : Text) => boolIf (textEq text "") (some nil) (boolIf (textEndsWith "\n" text) (fold (fun (line : Text) (rest : Option (List Row)) => bind (rowOf line) (fun (row : Row) => map (fun (rows : List Row) => cons row rows) rest)) (some nil) (textSplit "\n" (textSlice text 0 (option 0 (fun (n : Nat) => n) (intToNat (intSub (natToInt (textLen text)) 1)))))) (missing (List Row)))
+
+def isGood : End -> Bool := fun (end : End) => either (fun (code : Status) => natEqual code 0) (fun (_ : KillSignal) => false) end
+
+def isAt : CaseName -> Round -> Row -> Bool := fun (name : CaseName) (round : Round) (row : Row) => allOf [isGood (second (first (second row))), textEq (first (first row)) name, natEqual (second (first row)) round]
+
+-- Resume and summary use the same first success for each case and round.
+def costAt : List Row -> CaseName -> Round -> Option Cost := fun (rows : List Row) (name : CaseName) (round : Round) => fold (fun (row : Row) (rest : Option Cost) => boolIf (isAt name round row) (some (first (first (second row)))) rest) (missing Cost) rows
+
+def isFinished : List Row -> Job -> Bool := fun (rows : List Row) (job : Job) => option false (fun (_ : Cost) => true) (costAt rows (first (first job)) (second job))
+
+def roundsUp : Prod Int (List Round) -> Prod Int (List Round) := fun (acc : Prod Int (List Round)) => pair (intSub (first acc) 1) (option (second acc) (fun (n : Nat) => cons n (second acc)) (intToNat (first acc)))
+
+def noRounds : List Round := nil
+
+def rounds : Runs -> List Round := fun (runs : Runs) => second (fold roundsUp (pair (natToInt runs) noRounds) runs)
+
+def jobsLeft : Runs -> List Case -> List Row -> List Job := fun (runs : Runs) (cases : List Case) (rows : List Row) => filter (fun (job : Job) => boolNot (isFinished rows job)) (bind (rounds runs) (fun (round : Round) => map (fun (c : Case) => pair c round) cases))
+
+def countIf : (Int -> Bool) -> List Int -> Int := fun (test : Int -> Bool) (values : List Int) => natToInt (listLen (filter test values))
+
+-- The value with less than half of the values below it and more than half not above it. An even count can have none.
+def isMedian : List Int -> Int -> Bool := fun (values : List Int) (x : Int) => (fun (n : Int) => boolAnd (intLt (intMul 2 (countIf (fun (y : Int) => intLt y x) values)) n) (intLt n (intMul 2 (countIf (fun (y : Int) => intLe y x) values)))) (natToInt (listLen values))
+
+def bestBy : (Int -> Int -> Bool) -> List Int -> Option Int := fun (better : Int -> Int -> Bool) (values : List Int) => fold (fun (x : Int) (rest : Option Int) => some (option x (fun (y : Int) => boolIf (better x y) x y) rest)) (missing Int) values
+
+def statOf : List Int -> Option Stat := fun (values : List Int) => bind (listGet (filter (isMedian values) values) 0) (fun (middle : Int) => bind (bestBy intLt values) (fun (least : Int) => map (fun (largest : Int) => pair middle (pair least largest)) (bestBy (fun (x y : Int) => intLt y x) values)))
+
+def isBusy : Limit -> Loads -> Bool := fun (limit : Limit) (loads : Loads) => intLt (intMul (natToInt limit) 100) (natToInt (first loads))
+
+def isWithin : Nat -> Nat -> Nat -> Bool := fun (low high n : Nat) => boolAnd (intLe (natToInt low) (natToInt n)) (intLe (natToInt n) (natToInt high))
+
+def isOdd : Nat -> Bool := fun (n : Nat) => option false (fun (two : NonZero Int) => intEq (second (intDivMod (natToInt n) two)) 1) (nonZero 2)
+
+def numberOf : (Nat -> Bool) -> Bytes -> Option Nat := fun (test : Nat -> Bool) (arg : Bytes) => bind (bind (bytesToText arg) wordNat) (fun (n : Nat) => boolIf (test n) (some n) (missing Nat))
+
+def isRuns : Nat -> Bool := fun (n : Nat) => boolAnd (isWithin 3 99 n) (isOdd n)
+
+def filesOf : List Bytes -> Option Files := fun (args : List Bytes) => bind (listGet args 3) (fun (results : Bytes) => map (fun (measure : Bytes) => pair results measure) (listGet args 4))
+
+def setupOf : List Bytes -> Option Setup := fun (args : List Bytes) => boolIf (natEqual (listLen args) 5) (bind (bind (listGet args 0) (numberOf (isWithin 0 1000))) (fun (limit : Limit) => bind (bind (listGet args 1) (numberOf isRuns)) (fun (runs : Runs) => bind (bind (listGet args 2) (numberOf (isWithin 1 43200))) (fun (seconds : Seconds) => map (fun (files : Files) => pair (pair limit runs) (pair seconds files)) (filesOf args))))) (missing Setup)
+
+def Groups : Type 0 := Prod (List Bytes) (List (List Bytes))
+
+def splitArg : Bytes -> Groups -> Groups := fun (arg : Bytes) (both : Groups) => boolIf (bytesEq arg b"::") (pair nil (cons (first both) (second both))) (pair (cons arg (first both)) (second both))
+
+def noGroups : Groups := pair nil nil
+
+def isName : Text -> Bool := fun (name : Text) => allOf (cons (intLt 0 (natToInt (textLen name))) (map (fun (mark : Text) => hasLength (textSplit mark name) 1) [" ", "\n", ":"]))
+
+def noTail : Prod (List Bytes) (List Bytes) := pair nil nil
+
+def caseOf : List Bytes -> Option Case := fun (group : List Bytes) => bind (bind (listGet group 0) bytesToText) (fun (name : CaseName) => bind (listGet group 1) (fun (cmd : Bytes) => boolIf (boolAnd (isName name) (bytesEq (bytesSlice cmd 0 1) b"/")) (some (pair name (second (fold (fun (arg : Bytes) (both : Prod (List Bytes) (List Bytes)) => pair (cons arg (first both)) (first both)) noTail group)))) (missing Case)))
+
+def casesOf : List (List Bytes) -> Option (List Case) := fun (groups : List (List Bytes)) => fold (fun (group : List Bytes) (rest : Option (List Case)) => bind (caseOf group) (fun (c : Case) => bind rest (fun (cases : List Case) => boolIf (fold (fun (other : Case) (seen : Bool) => boolOr (textEq (first other) (first c)) seen) false cases) (missing (List Case)) (some (cons c cases))))) (some nil) groups
+
+def askOf : List Bytes -> Option Ask := fun (args : List Bytes) => (fun (groups : Groups) => bind (setupOf (first groups)) (fun (setup : Setup) => bind (casesOf (second groups)) (fun (cases : List Case) => boolIf (natEqual (listLen cases) 0) (missing Ask) (some (pair setup cases))))) (fold splitArg noGroups args)
+
+def measureArgs : Seconds -> Bytes -> Job -> List Bytes := fun (seconds : Seconds) (measure : Bytes) (job : Job) => cons measure (cons (textToBytes (natText seconds)) (second (first job)))
+
+def statText : Text -> List Int -> Text := fun (label : Text) (values : List Int) => option "no median" (fun (s : Stat) => "{label} {intToText (first s)} ({intToText (first (second s))} to {intToText (second (second s))})") (statOf values)
+
+def costsOf : Runs -> CaseName -> List Row -> List Cost := fun (runs : Runs) (name : CaseName) (rows : List Row) => fold (fun (round : Round) (rest : List Cost) => option rest (fun (cost : Cost) => cons cost rest) (costAt rows name round)) nil (rounds runs)
+
+def cpuOf : Cost -> Int := fun (cost : Cost) => intAdd (natToInt (first (first (second cost)))) (natToInt (second (first (second cost))))
+
+def summaryLine : Runs -> List Row -> Case -> Text := fun (runs : Runs) (rows : List Row) (c : Case) => (fun (costs : List Cost) => "{first c}: {natText (listLen costs)} of {natText runs} runs, {boolIf (natEqual (listLen costs) 0) "no median" (textJoin ", " [statText "wall ms" (map (fun (cost : Cost) => natToInt (first cost)) costs), statText "CPU ms" (map cpuOf costs), statText "peak bytes" (map (fun (cost : Cost) => natToInt (second (second cost))) costs)])}\n") (costsOf runs (first c) rows)
+
+def summaryOf : Runs -> List Case -> List Row -> Text := fun (runs : Runs) (cases : List Case) (rows : List Row) => textJoin "" (map (summaryLine runs rows) cases)
+
+-- Startup and load checks are outside the command limits. Each guard may
+-- wait one more second between SIGALRM and SIGKILL.
+def leftLine : Seconds -> List Job -> Text := fun (seconds : Seconds) (jobs : List Job) => (fun (n : Nat) => "{natText n} {boolIf (natEqual n 1) "run" "runs"} left, command limits total {intToText (intMul (natToInt n) (natToInt seconds))} s, up to {natText n} s of grace\n") (listLen jobs)
+
+-- The laws.
+def quietLoads : Loads := pair 1041 (pair 859 849)
+
+def goodRow : Row := pair (pair "a" 1) (pair (pair (pair 309 (pair (pair 1 2) 1507328)) (inl 0)) (pair quietLoads (pair 905 (pair 800 700))))
+
+def failedRow : Row := pair (pair "b" 1) (pair (pair (pair 1001 (pair (pair 0 1) 1425408)) (inr 14)) (pair quietLoads quietLoads))
+
+def goodLine : Text := "a 1 : 309 1 2 1507328 exit 0 : 10.41,8.59,8.49 9.05,8.00,7.00"
+
+def caseA : Case := pair "a" [b"/bin/sleep", b"1"]
+
+def caseB : Case := pair "b" [b"/bin/echo"]
+
+def lawRunCount : Path (List (Option Runs)) (map (numberOf isRuns) [b"1", b"2", b"3", b"4", b"97", b"98", b"99", b"100", b"101", b"999999999"]) [none, none, some 3, none, some 97, none, some 99, none, none, none] := refl
+
+def lawCaseCommand : Path (List (Option Case)) (map caseOf [[b"a", b"/bin/sleep", b"1"], [b"b", b"/bin/echo"], [b"a", b"sleep", b"/arg"], [b"a", b"./sleep"], [b"a", b""], [b"a"]]) [some caseA, some caseB, none, none, none, none] := refl
+
+-- The first success completes the round. A later copy must not change the cost.
+def retryRows : List Row := [pair (pair "a" 1) (second failedRow), goodRow, pair (pair "a" 1) (pair (pair (pair 999 (pair (pair 9 8) 7)) (inl 0)) (pair quietLoads quietLoads)), pair (pair "a" 3) (second goodRow), pair (pair "a" 4) (second goodRow), pair (pair "b" 2) (second goodRow)]
+
+def lawResume : Path (Prod (List Job) (List Cost)) (pair (jobsLeft 3 [caseA] retryRows) (costsOf 3 "a" retryRows)) (pair [pair caseA 2] [pair 309 (pair (pair 1 2) 1507328), pair 309 (pair (pair 1 2) 1507328)]) := refl
+
+def lawMeasured : Path (List (Option Measured)) (map measuredOf ["309 1 2 1507328 exit 0", "1001 0 1 1425408 signal 14", "309 1 2 1507328 exit", "-3 1 2 5 exit 0", "309 1 2 5 gone 0", "309 1 2 5 exit 0 1", ""]) [some (pair (pair 309 (pair (pair 1 2) 1507328)) (inl 0)), some (pair (pair 1001 (pair (pair 0 1) 1425408)) (inr 14)), none, none, none, none, none] := refl
+
+def lawLoads : Path (List (Option Loads)) (map loadsOf [" 0:47  1 user, load averages: 10.41 8.59 8.49\n", "up 3 days, load averages: 0.07 1.00 118.29", "load averages: 10.41 8.59", "10.41 8.59 8.49", "load averages: 1 2 3"]) [some quietLoads, some (pair 7 (pair 100 11829)), none, none, none] := refl
+
+def lawRow : Path (Prod Text (List (Option Row))) (pair (rowLine goodRow) (map rowOf [goodLine, rowLine failedRow, "a 1 : 309 1 2 1507328 exit 0 : 10.41,8.59,8.49", "a 0 : 309 1 2 5 exit 0 : 1.00,1.00,1.00 1.00,1.00,1.00"])) (pair goodLine [some goodRow, some failedRow, none, none]) := refl
+
+def lawRows : Path (List (Option (List Row))) (map rowsOf ["", "{goodLine}\n", "{goodLine}\n{rowLine failedRow}\n", goodLine, "{goodLine}\n\n", "x\n"]) [some nil, some [goodRow], some [goodRow, failedRow], none, none, none] := refl
+
+def lawTodo : Path (List (List Job)) [jobsLeft 3 [caseA, caseB] nil, jobsLeft 3 [caseA, caseB] [goodRow, failedRow], jobsLeft 1 [caseA] [goodRow]] [[pair caseA 1, pair caseB 1, pair caseA 2, pair caseB 2, pair caseA 3, pair caseB 3], [pair caseB 1, pair caseA 2, pair caseB 2, pair caseA 3, pair caseB 3], nil] := refl
+
+def lawStat : Path (List (Option Stat)) (map statOf [[5, 1, 9], [7], [2, 9, 2], [9, 3, 7, 1, 5], [1, 2, 3, 4], nil]) [some (pair 5 (pair 1 9)), some (pair 7 (pair 7 7)), some (pair 2 (pair 2 9)), some (pair 5 (pair 1 9)), none, none] := refl
+
+def lawBusy : Path (List Bool) [isBusy 10 quietLoads, isBusy 11 quietLoads, isBusy 10 (pair 1000 (pair 9999 9999))] [true, false, false] := refl
+
+def goodArgs : List Bytes := [b"12", b"3", b"900", b"/r", b"/m", b"::", b"a", b"/bin/sleep", b"1", b"::", b"b", b"/bin/echo"]
+
+def lawAsk : Path (List (Option Ask)) (map askOf [goodArgs, [b"12", b"4", b"900", b"/r", b"/m", b"::", b"a", b"/x"], [b"12", b"1", b"900", b"/r", b"/m", b"::", b"a", b"/x"], [b"12", b"3", b"0", b"/r", b"/m", b"::", b"a", b"/x"], [b"12", b"3", b"900", b"/r", b"::", b"a", b"/x"], [b"12", b"3", b"900", b"/r", b"/m"], [b"12", b"3", b"900", b"/r", b"/m", b"::", b"a"], [b"12", b"3", b"900", b"/r", b"/m", b"::", b"a b", b"/x"], [b"12", b"3", b"900", b"/r", b"/m", b"::", b"a", b"/x", b"::", b"a", b"/y"]]) [some (pair (pair (pair 12 3) (pair 900 (pair b"/r" b"/m"))) [caseA, caseB]), none, none, none, none, none, none, none, none] := refl
+
+def lawCommand : Path (List Bytes) (measureArgs 900 b"/m" (pair caseA 2)) [b"/m", b"900", b"/bin/sleep", b"1"] := refl
+
+def lawLeftLine : Path (List Text) [leftLine 1 nil, leftLine 1 (jobsLeft 3 [caseA] retryRows), leftLine 43200 (jobsLeft 3 [caseA] nil)] ["0 runs left, command limits total 0 s, up to 0 s of grace\n", "1 run left, command limits total 1 s, up to 1 s of grace\n", "3 runs left, command limits total 129600 s, up to 3 s of grace\n"] := refl
+
+def lawSummary : Path Text (summaryOf 1 [caseA, caseB] [goodRow, failedRow]) "a: 1 of 1 runs, wall ms 309 (309 to 309), CPU ms 3 (3 to 3), peak bytes 1507328 (1507328 to 1507328)\nb: 0 of 1 runs, no median\n" := refl
+
+-- The effects.
+def Next : Type 0 := Script ExitCode
+
+def halted : Interrupt -> Next := fun (_ : Interrupt) => exit ExitCode (exitCodeOf 130)
+
+def stopWith : ExitCode -> Next := fun (code : ExitCode) => scriptPure ExitCode code
+
+def refuse : Text -> Next := fun (why : Text) => scriptBind (Result StdioErr Unit) ExitCode (writeStderr (textToBytes "size: {why}\n")) (fun (_ : Result StdioErr Unit) => stopWith (exitCodeOf 2))
+
+def sayThen : Bytes -> Next -> Next := fun (data : Bytes) (next : Next) => scriptBind (Result StdioErr Unit) ExitCode (writeStdout data) (fun (r : Result StdioErr Unit) => resultCase StdioErr Unit Next (fun (_ : StdioErr) => stopWith (exitCodeOf 2)) (fun (_ : Unit) => next) r)
+
+def pathThen : Bytes -> (FsPath -> Next) -> Next := fun (path : Bytes) (use : FsPath -> Next) => option (refuse "RESULTS is not a path") use (fsPath path)
+
+def appendThen : Bytes -> Bytes -> Next -> Next := fun (path data : Bytes) (next : Next) => pathThen path (fun (p : FsPath) => scriptBind (Result FsErr Unit) ExitCode (fsAppend p data) (fun (r : Result FsErr Unit) => resultCase FsErr Unit Next (fun (_ : FsErr) => refuse "cannot write RESULTS") (fun (_ : Unit) => next) r))
+
+def rowsThen : Bytes -> (List Row -> Next) -> Next := fun (path : Bytes) (use : List Row -> Next) => pathThen path (fun (p : FsPath) => scriptBind (Capped FsErr Bytes) ExitCode (fsRead p 1048576) (fun (r : Capped FsErr Bytes) => fold (fun (data : Bytes) => option (refuse "RESULTS has a wrong line") use (bind (bytesToText data) rowsOf)) (refuse "RESULTS is too large") (fun (_ : FsErr) => refuse "cannot read RESULTS") r))
+
+-- The standard output and the standard error of a command that ended with exit 0.
+def Output : Type 0 := Prod Text Bytes
+
+def outputOf : ProcResult -> Option Output := fun (r : ProcResult) => fold (fun (code : Nat) (out err : Bytes) => boolIf (natEqual code 0) (map (fun (text : Text) => pair text err) (bytesToText out)) (missing Output)) (fun (_ : Nat) (_ _ : Bytes) => missing Output) (fun (_ : FsErr) => missing Output) (fun (_ _ : Bytes) => missing Output) (missing Output) r
+
+def runThen : List Bytes -> Duration -> (Option Output -> Next) -> Next := fun (args : List Bytes) (limit : Duration) (use : Option Output -> Next) => option (use (missing Output)) (fun (sp : CmdSpec) => scriptBind ProcResult ExitCode (procRun sp b"") (fun (r : ProcResult) => use (outputOf r))) (cmdSpec args limit 4096 65536)
+
+def loadsThen : (Loads -> Next) -> Next := fun (use : Loads -> Next) => runThen [b"/usr/bin/uptime"] (durationOf 60000000000) (fun (r : Option Output) => option (refuse "uptime gave no load averages") use (bind r (fun (out : Output) => loadsOf (first out))))
+
+-- A failed run keeps its line, and the table stops there.
+def keepRow : Files -> Row -> Bytes -> Next -> Next := fun (files : Files) (row : Row) (err : Bytes) (next : Next) => (fun (line : Bytes) => appendThen (first files) line (sayThen (bytesConcat line err) (boolIf (isGood (second (first (second row)))) next (stopWith (exitCodeOf 1))))) (textToBytes "{rowLine row}\n")
+
+-- The outer timeout allows 60 seconds beyond the largest command limit, including the guard's second signal.
+def runJob : Setup -> Job -> Next -> Next := fun (setup : Setup) (job : Job) (next : Next) => (fun (seconds : Seconds) (files : Files) => loadsThen (fun (before : Loads) => boolIf (isBusy (first (first setup)) before) (sayThen (textToBytes "busy: loads {loadsText before}, limit {natText (first (first setup))}\n") (stopWith (exitCodeOf 3))) (runThen (measureArgs seconds (second files) job) (durationOf 43260000000000) (fun (r : Option Output) => option (refuse "measure gave no result") (fun (out : Output) => option (refuse "measure gave a wrong line") (fun (measured : Measured) => loadsThen (fun (after : Loads) => keepRow files (pair (pair (first (first job)) (second job)) (pair measured (pair before after))) (second out) next)) (measuredOf (textTrim (first out)))) r)))) (first (second setup)) (second (second setup))
+
+def jobsThen : Ask -> (List Job -> Next) -> Next := fun (ask : Ask) (use : List Job -> Next) => (fun (path : Bytes) => appendThen path b"" (rowsThen path (fun (rows : List Row) => use (jobsLeft (second (first (first ask))) (second ask) rows)))) (first (second (second (first ask))))
+
+def finish : Ask -> Next := fun (ask : Ask) => rowsThen (first (second (second (first ask)))) (fun (rows : List Row) => sayThen (textToBytes (summaryOf (second (first (first ask))) (second ask) rows)) (stopWith (exitCodeOf 0)))
+
+def table : Ask -> Next := fun (ask : Ask) => jobsThen ask (fun (jobs : List Job) => fold (runJob (first ask)) (finish ask) jobs)
+
+-- Show the remaining command limits without starting a run.
+def countLeft : Ask -> Next := fun (ask : Ask) => jobsThen ask (fun (jobs : List Job) => sayThen (textToBytes (leftLine (first (second (first ask))) jobs)) (stopWith (exitCodeOf 0)))
+
+def withAsk : (Ask -> Next) -> Next := fun (use : Ask -> Next) => scriptBind (List Bytes) ExitCode argv (fun (args : List Bytes) => option (refuse "usage: LIMIT RUNS SECONDS RESULTS MEASURE :: NAME CMD ARG... :: NAME CMD ARG...") use (askOf args))
+
+-- The byte budget: 297 runs (99 runs of 3 cases) use 2 * 1 MiB and 297 * 3 * 69632 bytes, below 64 MiB.
+def size : Entry := entryOf 67108864 0 (withAsk table) halted
+
+def left : Entry := entryOf 4194304 0 (withAsk countLeft) halted

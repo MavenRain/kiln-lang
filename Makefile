@@ -262,8 +262,15 @@ $(BUILD)/s12-session-test: test/s12/session_build.c test/s12/session_cases.h $(S
 	$(TCC) $(CFLAGS) -o $@ test/s12/session_build.c src/sha3.c
 
 .PHONY: s12-session-test
-s12-session-test: build $(BUILD)/test-tool $(BUILD)/s12-session-test
+s12-session-test: build $(BUILD)/test-tool $(BUILD)/test-tool2 $(BUILD)/s12-session-test
 	$(BUILD)/s12-session-test "$(BUILD)"
+
+# The domain cases D4 to D7 of the same program, and the largest number of actions:
+# L8 and L9 for the slots, L6 and N05 for the rows. D4 has four real proofs, and D5,
+# L6 and L8 have one each, so it takes minutes. It is not in `check`.
+.PHONY: s12-domain-test
+s12-domain-test: build $(BUILD)/test-tool $(BUILD)/test-tool2 $(BUILD)/s12-session-test
+	$(BUILD)/s12-session-test "$(BUILD)" D4 D5 D6 D7 L6 L8 L9 N05
 
 # The link tags and the session transcript. No older gate runs them.
 $(BUILD)/s12-air-session-test: test/s12/air_session.c test/air_case.h $(AIR_BUILD) $(AIR_SUPPORT) src/keys.c $(HEADERS) Makefile | $(BUILD)/.dir
@@ -333,6 +340,25 @@ $(BUILD)/s12-http-test: test/s12/http.c $(S12_HARNESS) $(SOURCES) $(HEADERS) Mak
 .PHONY: s12-http-test
 s12-http-test: build $(BUILD)/s12-http-test
 	$(BUILD)/s12-http-test "$(BUILD)"
+
+# Peak memory, wall time and CPU time of one child, against children with a known cost. No proof is made. The target check
+# runs it. `measure` has a lock on its own file, so do not run s12-size-test or check while a measurement uses the same program.
+$(BUILD)/measure: test/s12/measure.c test/s12/measure.h Makefile | $(BUILD)/.dir
+	$(TCC) $(CFLAGS) -o $@ $<
+
+$(BUILD)/measure-test: test/s12/measure_test.c test/s12/measure.c test/s12/measure.h Makefile | $(BUILD)/.dir
+	$(TCC) $(CFLAGS) -DMEASURE_TEST -o $@ test/s12/measure_test.c test/s12/measure.c
+
+# Test the file writer and check the session circuit sizes for 1 to 8 actions
+# and the diamond of test/air_case.h. Only `prove` makes a real proof.
+$(BUILD)/size-prove: test/s12/size_prove.c test/air_case.h $(AIR) $(AIR_SUPPORT) src/keys.c $(HEADERS) Makefile | $(BUILD)/.dir
+	$(TCC) $(CFLAGS) -o $@ $< $(AIR) $(AIR_SUPPORT) src/keys.c
+
+.PHONY: s12-size-test
+s12-size-test: $(BUILD)/measure $(BUILD)/measure-test $(BUILD)/size-prove
+	$(BUILD)/measure-test "$(BUILD)/measure"
+	$(BUILD)/size-prove files-test "$(BUILD)"
+	$(BUILD)/size-prove table
 
 $(BUILD)/air-live: test/air_live.c test/files.h test/domain.h test/observe.h $(SOURCES) $(HEADERS) Makefile | $(BUILD)/.dir
 	$(TCC) $(CFLAGS) -o $@ test/air_live.c $(CORE) -lsqlite3
@@ -456,7 +482,7 @@ s11-tools: build $(BUILD)/real-test
 	    "$(abspath $(BUILD)/real-test)" "$(abspath $(LANGC))" "$(S11_NINJA)" "$(S11_GMAKE)" \
 	    "$(S11_MAKE)" "$(S11_NIX)" "$$work/run"
 
-check: s11-check s12-mcp-test s12-http-test
+check: s11-check s12-mcp-test s12-http-test s12-size-test
 
 clean:
 	rm -rf $(BUILD)
